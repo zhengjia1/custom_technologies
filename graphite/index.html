@@ -1198,6 +1198,19 @@ May 3	19	82"></textarea>
     };
   })();
 
+  // #data=<base64url CSV> (made by tools/csv_to_link.py): decode to CSV text, then draw it as pasted data
+  var linkData = new URLSearchParams(location.hash.slice(1)).get("data");
+  if (linkData) {
+    try {
+      var bin = atob(linkData.replace(/-/g, "+").replace(/_/g, "/"));
+      $("paste").value = new TextDecoder().decode(Uint8Array.from(bin, function (c) { return c.charCodeAt(0); }));
+      document.querySelector('#toggle [data-mode="paste"]').click();
+      $("go").click();
+    } catch (e) {
+      showError("The data in that link is damaged.");
+    }
+  }
+
   var sharedId = new URLSearchParams(location.search).get("id");
   if (sharedId === "sample") {
     var sample = fromSaved(SAMPLE);
