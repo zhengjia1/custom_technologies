@@ -3,8 +3,8 @@
 
 const { loadPdfScript } = require("./acrobat-sim.js");
 
-function sweep(seed) {
-  const session = loadPdfScript(seed);
+function sweep(seed, options) {
+  const session = loadPdfScript(seed, options);
   const problems = [];
   const report = [];
   session.page(0);
@@ -22,6 +22,9 @@ function sweep(seed) {
     session.page(session.pageOf(op));
     let page = session.current();
     if (session.registry.pages[page].op !== op) problems.push(`${op}: opening it showed page ${page} of ${session.registry.pages[page].op}`);
+    // Acrobat must be displaying exactly the layout the program is filling in.
+    const checkLayer = when => { const showing = session.showing(); if (showing.length !== 1 || showing[0] !== session.current()) problems.push(`${op}: ${when}, Acrobat shows layout(s) ${showing.join(",") || "none"} but the program uses ${session.current()}`); };
+    checkLayer("on opening");
     buttons(page, /^Use sample/i).forEach(field => session.click(field.name));
     page = session.current();
     if (op === "universal") {
@@ -73,6 +76,9 @@ function sweep(seed) {
     });
     const outputs = visible(page).filter(field => field.spec.k === "out");
     const filled = outputs.filter(field => String(field.value).trim()).length;
+    checkLayer("after use");
+    session.nav(session.pageOf(op));
+    checkLayer("after a sidebar click");
     report.push(`${op.padEnd(20)} outputs ${filled}/${outputs.length}  copies ${copies}  alerts ${session.acrobat.alerts.length}`);
     if (emptyCopies) problems.push(`${op}: ${emptyCopies} copy boxes were empty`);
     if (uncopied.length) report.push(`${"".padEnd(20)} no copy from: ${uncopied.join(", ")}`);
@@ -87,6 +93,37 @@ function sweep(seed) {
   // The generated coefficient prose, not the static guide (which also says "holding").
   const prose = session.fieldsOn(regressionPage).filter(field => field.spec.k === "cardbody" && /^slot:#multiRegressionProse/.test(field.spec.r || "") && /\bx1\b[\s\S]*holding/i.test(session.acrobat.fields[field.name].value || ""));
   if (!prose.length) problems.push("regression prose missing after detector routing");
+  // Removing a constraint row moves every later row up one; each row of fields must then
+  // show the row now in its place, and the freed last row must empty.
+  const lpPage = session.pageOf("lpsolve");
+  session.nav(lpPage);
+  const lpNow = () => session.fieldsOn(session.current());
+  const lpSample = lpNow().find(field => field.spec.k === "button" && /^Use sample$/i.test(field.spec.cap || ""));
+  if (lpSample) session.click(lpSample.name);
+  const rowValues = selector => lpNow().filter(field => field.spec.k === "text" && (field.spec.r || "").indexOf("q:#lpConstraintRows|" + selector) === 0).sort((a, b) => Number(a.spec.r.split("|")[2]) - Number(b.spec.r.split("|")[2])).map(field => (field.display === 0 ? String(field.value) : null));
+  const coefficientsBefore = rowValues("input.column-input.lp-row-input.lp-coefficients");
+  const firstRemove = lpNow().find(field => field.spec.k === "button" && /^q:#lpConstraintRows\|button[^|]*lp-remove-constraint\|0$/.test(field.spec.r || ""));
+  if (!firstRemove || coefficientsBefore.filter(Boolean).length < 2) problems.push("lpsolve: no sample constraint rows to remove");
+  else {
+    session.click(firstRemove.name);
+    const after = rowValues("input.column-input.lp-row-input.lp-coefficients");
+    const filled = coefficientsBefore.filter(Boolean);
+    const expected = filled.slice(1);
+    if (after.filter(Boolean).join(" / ") !== expected.join(" / ")) problems.push(`lpsolve: after removing the first constraint the rows show "${after.filter(Boolean).join(" / ")}", expected "${expected.join(" / ")}"`);
+  }
+  // Typing in a box updates the rest of the page before the box is left, and never
+  // writes to the box itself.
+  const onePage = session.pageOf("one-sample");
+  session.nav(onePage);
+  const typingPage = session.current();
+  const datasetBox = session.fieldsOn(typingPage).find(field => field.spec.r === "#oneSampleDataset");
+  const codeOf = () => session.fieldsOn(typingPage).filter(field => field.spec.k === "out").map(field => String(field.value)).join("\n");
+  session.type(datasetBox.name, "");
+  const typedText = session.keys(datasetBox.name, "surveydata");
+  if (codeOf().indexOf("surveydata") < 0) problems.push("typing: the generated code did not follow the typing");
+  if (session.acrobat.fields[datasetBox.name].value !== "") problems.push("typing: the box being typed in was written to");
+  session.type(datasetBox.name, typedText);
+  if (codeOf().indexOf("surveydata") < 0 || session.acrobat.fields[datasetBox.name].value !== "surveydata") problems.push("typing: leaving the box lost the text");
   session.errors().forEach(error => problems.push("bridge error: " + error));
   // Timing lines and skipped polyfills (expected where the engine locks a built-in) are
   // information, not failures.

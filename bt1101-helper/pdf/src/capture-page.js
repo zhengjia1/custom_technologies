@@ -75,6 +75,10 @@ export function prepare(config) {
     }
   });
   root.querySelectorAll(".lp-collapsible.is-collapsed").forEach(panel => panel.classList.remove("is-collapsed"));
+  // A prose card is measured holding the sample's prose, but the user's own variable names
+  // and numbers make it longer and a PDF box cannot grow. Each card is given half as much
+  // room again, plus two lines, before the page is measured.
+  root.querySelectorAll(CARD).forEach(card => { card.style.minHeight = Math.ceil(card.getBoundingClientRect().height * 1.5 + 40) + "px"; });
   root.querySelectorAll(".input-error").forEach(element => element.classList.remove("input-error"));
   document.querySelectorAll(REMOVED).forEach(element => { element.style.display = "none"; });
   document.querySelectorAll(INVISIBLE).forEach(element => { element.style.visibility = "hidden"; });
@@ -271,7 +275,14 @@ export function measure(config) {
         drawBox(element, style, nextOwner);
         const head = element.querySelector(".sensitivity-prose-head");
         const heading = head && head.querySelector("h3"), button = head && head.querySelector("button");
-        if (heading) field("note", heading, { r: `row:${gridRef}~${CARD}~${index}~h3` });
+        // The heading is measured with the sample's text in it, but it will hold the user's own
+        // names (a predictor such as remaining_lease_years), so it gets the whole width up to
+        // the card's Copy button instead of the width of the sample word.
+        if (heading) {
+          const measured = box(heading), cardBox = box(element);
+          const limit = button ? box(button).x - 10 : cardBox.x + cardBox.w - 14;
+          field("note", heading, { r: `row:${gridRef}~${CARD}~${index}~h3`, rect: { x: measured.x, y: measured.y, w: Math.max(measured.w, limit - measured.x), h: measured.h } });
+        }
         if (button) field("button", button, { r: `row:${gridRef}~${CARD}~${index}~button` });
         const top = head ? box(head).y + box(head).h : box(element).y;
         const outer = box(element);

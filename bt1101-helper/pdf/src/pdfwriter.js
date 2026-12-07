@@ -170,12 +170,14 @@ function fieldAppearance(document, fonts, options) {
     const lines = [];
     value.split("\n").forEach(paragraph => {
       if (!options.multiline) { lines.push(paragraph); return; }
-      let line = "";
-      paragraph.split(/\s+/).forEach(word => {
-        const candidate = line ? line + " " + word : word;
-        if (line && measure(font, candidate, size) > width - 4) { lines.push(line); line = word; } else line = candidate;
+      // Code keeps its indentation; a line too long for the box continues on the next.
+      const indent = /^[ \t]*/.exec(paragraph)[0];
+      let line = null;
+      paragraph.slice(indent.length).split(/\s+/).forEach(word => {
+        const candidate = line === null ? indent + word : line + " " + word;
+        if (line !== null && measure(font, candidate, size) > width - 4) { lines.push(line); line = word; } else line = candidate;
       });
-      lines.push(line);
+      lines.push(line === null ? "" : line);
     });
     content += `/Tx BMC q 1 1 ${num(width - 2)} ${num(height - 2)} re W n BT /${options.font} ${num(size)} Tf ${rgb(options.colour)} rg `;
     const leading = size * 1.15;
@@ -191,8 +193,7 @@ function fieldAppearance(document, fonts, options) {
   return document.stream(`/Type /XObject /Subtype /Form /BBox [0 0 ${num(width)} ${num(height)}] /Resources << /Font << ${resources} >> >>`, content, true);
 }
 
-function drawPage(page, fonts) {
-  const H = page.height * PX;
+function drawPage(page, fonts, H) {
   const background = page.background || { r: 1, g: 1, b: 1 };
   let content = `q ${rgb(flatten(background))} rg 0 0 ${num(page.width * PX)} ${num(H)} re f Q\n`;
   page.boxes.forEach(item => {
@@ -306,7 +307,16 @@ function buildPdf(spec) {
     ZaDb: document.add("<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>")
   });
   const fontResources = `<< /Font << ${Object.keys(document.fontIds).map(key => `/${key} ${document.fontIds[key]} 0 R`).join(" ")} >> >>`;
-  const pageIds = spec.pages.map(() => document.reserve());
+  // An operation's layouts share one page: each layout is a layer (optional content group)
+  // holding its drawing and its fields, and the script shows the layer the state needs.
+  // The page is as tall as its tallest layout; every layout is drawn from the top.
+  const sheets = [];
+  spec.pages.forEach(page => {
+    const sheet = sheets[page.phys] || (sheets[page.phys] = { height: 0, annots: [], contents: [], icons: [], layers: [], open: null });
+    sheet.height = Math.max(sheet.height, page.height);
+  });
+  const pageIds = sheets.map(() => document.reserve());
+  const layerIds = spec.pages.map(page => (page.layer ? document.add(`<< /Type /OCG /Name ${literal(page.layer)} >>`) : null));
   const fieldIds = [];
   // Each distinct icon is stored once and reused (the sidebar's icon is on every page).
   const imageIds = {};
@@ -320,11 +330,15 @@ function buildPdf(spec) {
   const resourcesFor = keys => `<< /Font << ${Object.keys(document.fontIds).map(key => `/${key} ${document.fontIds[key]} 0 R`).join(" ")} >> /XObject << ${keys.map(key => `/I${key} ${imageIds[key]} 0 R`).join(" ")} >> /ExtGState << ${Object.keys(alphaStates).map(key => `/${key} ${alphaStates[key]} 0 R`).join(" ")} >> >>`;
 
   spec.pages.forEach((page, pageIndex) => {
-    const H = page.height * PX;
+    const sheet = sheets[page.phys], pageId = pageIds[page.phys];
+    const H = sheet.height * PX;
+    const oc = page.layer ? ` /OC ${layerIds[pageIndex]} 0 R` : "";
     const background = page.background || { r: 1, g: 1, b: 1 };
-    const annots = [];
+    const annots = sheet.annots;
     const pageIcons = Array.from(new Set((page.icons || []).filter(icon => icon.image).map(icon => icon.image.key)));
-    page.links.forEach((link, index) => {
+    // Every layout of an operation has the same sidebar, so its buttons are made once per
+    // page, outside the layers (the drawn sidebar itself is in each layer's drawing).
+    (page.layer && !page.open ? [] : page.links).forEach((link, index) => {
       const target = spec.pageOfOperation[link.op];
       if (target === undefined) return;
       const r = link.rect, width = r.w * PX, height = r.h * PX;
@@ -338,7 +352,7 @@ function buildPdf(spec) {
         if (hover.fill.a === undefined || hover.fill.a > 0.5) rollover += regionText(page, fonts, r, hover.text);
       }
       const over = document.stream(`${bbox} /Resources ${resourcesFor(pageIcons)}`, rollover, true);
-      const id = document.add(`<< /Type /Annot /Subtype /Widget /F 4 /P ${pageIds[pageIndex]} 0 R /Rect [${num(r.x * PX)} ${num(H - (r.y + r.h) * PX)} ${num((r.x + r.w) * PX)} ${num(H - r.y * PX)}] /T (p${pageIndex}.nav${index + 1}) /FT /Btn /Ff ${FLAGS.pushButton} /H /N /MK << >> /BS << /W 0 >> /AP << /N ${normal} 0 R /R ${over} 0 R >> /A << /S /GoTo /D [${pageIds[target]} 0 R /XYZ 0 ${num(spec.pages[target].height * PX)} null] >> >>`);
+      const id = document.add(`<< /Type /Annot /Subtype /Widget /F 4 /P ${pageId} 0 R /Rect [${num(r.x * PX)} ${num(H - (r.y + r.h) * PX)} ${num((r.x + r.w) * PX)} ${num(H - r.y * PX)}] /T (p${pageIndex}.nav${index + 1}) /FT /Btn /Ff ${FLAGS.pushButton} /H /N /MK << >> /BS << /W 0 >> /AP << /N ${normal} 0 R /R ${over} 0 R >> /A ${jsAction(document, `BT_nav(${target});`)} >>`);
       fieldIds.push(id);
       annots.push(id);
     });
@@ -359,8 +373,9 @@ function buildPdf(spec) {
       const size = Math.max(6, (text.size || 13) * PX);
       const fieldSize = num(Math.max(6, size * FIELD_SCALE));
       const textColour = flatten(text.colour, background) || [0.12, 0.12, 0.12];
-      const flagsF = field.k === "badge" ? ANNOT_PRINT | ANNOT_HIDDEN : ANNOT_PRINT;
-      const common = `/Type /Annot /Subtype /Widget /F ${flagsF} /P ${pageIds[pageIndex]} 0 R /Rect ${rect} /T ${literal(field.name)}${field.label ? " /TU " + textString(field.label) : ""}`;
+      const flagsF = field.k === "badge" || field.hidden ? ANNOT_PRINT | ANNOT_HIDDEN : ANNOT_PRINT;
+      const startsOn = field.k === "check" && field.value === "Yes" ? "Yes" : "Off";
+      const common = `/Type /Annot /Subtype /Widget /F ${flagsF}${oc} /P ${pageId} 0 R /Rect ${rect} /T ${literal(field.name)}${field.label ? " /TU " + textString(field.label) : ""}`;
       const font = fontKey(text.weight || 400);
       const daFont = fontKey(text.weight || 400) + "F";
       // A field drawn over its own captured box needs no widget background or border.
@@ -376,11 +391,11 @@ function buildPdf(spec) {
         if (!field.switch) {
           const side = Math.min(r.w, r.h) * PX, x0 = r.x * PX, y0 = H - (r.y + r.h) * PX + (r.h * PX - side) / 2;
           const box = checkAppearances(document, side, paint("accent"));
-          body = `<< /Type /Annot /Subtype /Widget /F 4 /P ${pageIds[pageIndex]} 0 R /Rect [${num(x0)} ${num(y0)} ${num(x0 + side)} ${num(y0 + side)}] /T ${literal(field.name)} /FT /Btn /V /Off /AS /Off /DA (/ZaDb 0 Tf 0 g) /MK << /CA (4) /BG [1 1 1] /BC [0.5 0.53 0.55] >> /BS << /W 1 /S /S >> /AP << /N << /Yes ${box.on} 0 R /Off ${box.off} 0 R >> >> /A ${jsAction(document, "BT_toggle(event);")} >>`;
+          body = `<< /Type /Annot /Subtype /Widget /F ${flagsF}${oc} /P ${pageId} 0 R /Rect [${num(x0)} ${num(y0)} ${num(x0 + side)} ${num(y0 + side)}] /T ${literal(field.name)} /FT /Btn /V /${startsOn} /AS /${startsOn} /DA (/ZaDb 0 Tf 0 g) /MK << /CA (4) /BG [1 1 1] /BC [0.5 0.53 0.55] >> /BS << /W 1 /S /S >> /AP << /N << /Yes ${box.on} 0 R /Off ${box.off} 0 R >> >> /A ${jsAction(document, "BT_toggle(event);")} >>`;
           const id = document.add(body); fieldIds.push(id); annots.push(id); return;
         }
         const appearance = switchAppearances(document, r.w * PX, r.h * PX);
-        body = `<< ${common} /FT /Btn /V /Off /AS /Off /DA (/ZaDb 0 Tf ${rgb(paint("accent"))} rg) /MK << /CA (4) /BG [${rgb(paint("panel"))}] /BC [${rgb(paint("trackBorder"))}] >> /BS << /W 0 >> /AP << /N << /Yes ${appearance.on} 0 R /Off ${appearance.off} 0 R >> >> /A ${jsAction(document, "BT_toggle(event);")} >>`;
+        body = `<< ${common} /FT /Btn /V /${startsOn} /AS /${startsOn} /DA (/ZaDb 0 Tf ${rgb(paint("accent"))} rg) /MK << /CA (4) /BG [${rgb(paint("panel"))}] /BC [${rgb(paint("trackBorder"))}] >> /BS << /W 0 >> /AP << /N << /Yes ${appearance.on} 0 R /Off ${appearance.off} 0 R >> >> /A ${jsAction(document, "BT_toggle(event);")} >>`;
       } else if (field.k === "pick") {
         // Invisible button over the value box: a chevron, and a click opens the pop-up menu.
         const width = r.w * PX, height = r.h * PX, cx = width - 11, cy = height / 2;
@@ -388,8 +403,8 @@ function buildPdf(spec) {
         body = `<< ${common} /FT /Btn /Ff ${FLAGS.pushButton} /H /N /DA (/Helv 9 Tf 0 g) /MK << >> /BS << /W 0 >> /AP << /N ${chevron} 0 R >> /A ${jsAction(document, "BT_press(event);")} >>`;
       } else if (field.k === "select" || field.k === "plot") {
         // The value box shows the chosen option, left-aligned like the website's select.
-        const appearance = fieldAppearance(document, fonts, { width: r.w * PX, height: r.h * PX, fill, border, borderWidth: field.borderWidth * PX });
-        body = `<< ${common} /FT /Tx /Ff ${FLAGS.readOnly | FLAGS.doNotScroll | FLAGS.doNotSpellCheck} /Q 0 /DA (/${daFont} ${fieldSize} Tf ${rgb(textColour)} rg) ${mk} /AP << /N ${appearance} 0 R >> >>`;
+        const appearance = fieldAppearance(document, fonts, { width: r.w * PX, height: r.h * PX, fill, border, borderWidth: field.borderWidth * PX, value: field.value, font, size, colour: textColour, align: 0, multiline: false });
+        body = `<< ${common} /FT /Tx /Ff ${FLAGS.readOnly | FLAGS.doNotScroll | FLAGS.doNotSpellCheck} /Q 0 /DA (/${daFont} ${fieldSize} Tf ${rgb(textColour)} rg) ${mk} /AP << /N ${appearance} 0 R >>${field.value ? ` /V ${textString(field.value)}` : ""} >>`;
       } else {
         const readOnly = ["status", "note", "label", "badge"].indexOf(field.k) >= 0;
         const multiline = field.multiline || field.k === "clip" || (field.k === "note" && r.h > text.size * 1.9);
@@ -400,7 +415,10 @@ function buildPdf(spec) {
         if (field.k === "clip") { style = `/MK << /BG [${rgb(paint("clipFill"))}] /BC [${rgb(paint("clipBorder"))}] >> /BS << /W 0.75 /S /D /D [2 2] >>`; look = { fill: paint("clipFill"), border: paint("clipBorder"), borderWidth: 0.75, dashed: true }; }
         if (field.k === "status") { style = `/MK << >> /BS << /W 0 >>`; look = {}; }
         const appearance = fieldAppearance(document, fonts, Object.assign({ width: r.w * PX, height: r.h * PX, value: field.value, placeholder: field.placeholder, font, size, colour: textColour, align, multiline }, look));
-        const action = field.k === "text" || field.k === "search" ? ` /AA << /V ${jsAction(document, "BT_commit(event);")} >>` : "";
+        // Ordinary text boxes also report each keystroke, so the page can follow the typing.
+        // The detector's input and the search box act only when left: both can turn the page.
+        const live = field.k === "text" && field.r !== "#inputText" ? ` /K ${jsAction(document, "BT_key(event);")}` : "";
+        const action = field.k === "text" || field.k === "search" ? ` /AA << /V ${jsAction(document, "BT_commit(event);")}${live} >>` : "";
         const value = field.value ? ` /V ${textString(field.value)}` : "";
         body = `<< ${common} /FT /Tx /Ff ${flags} /Q ${align} /DA (/${field.k === "badge" ? "SSPBF" : daFont} ${field.k === "label" ? num(size) : fieldSize} Tf ${rgb(field.k === "badge" ? [1, 1, 1] : textColour)} rg) ${style} /AP << /N ${appearance} 0 R >>${action}${value} >>`;
       }
@@ -408,9 +426,17 @@ function buildPdf(spec) {
       fieldIds.push(id);
       annots.push(id);
     });
-    const contentId = document.stream("", drawPage(page, fonts), true);
-    const openAction = page.open ? ` /AA << /O ${jsAction(document, page.open)} >>` : "";
-    document.set(pageIds[pageIndex], `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(page.width * PX)} ${num(H)}] /Resources ${resourcesFor(pageIcons)} /Contents ${contentId} 0 R /Annots [${annots.map(id => id + " 0 R").join(" ")}]${openAction} >>`);
+    const drawing = drawPage(page, fonts, H);
+    sheet.contents.push(document.stream("", page.layer ? `/OC /L${pageIndex} BDC\n${drawing}EMC\n` : drawing, true));
+    if (page.layer) sheet.layers.push(`/L${pageIndex} ${layerIds[pageIndex]} 0 R`);
+    pageIcons.forEach(key => { if (sheet.icons.indexOf(key) < 0) sheet.icons.push(key); });
+    if (page.open) sheet.open = page.open;
+    sheet.width = page.width;
+  });
+  sheets.forEach((sheet, index) => {
+    const openAction = sheet.open ? ` /AA << /O ${jsAction(document, sheet.open)} >>` : "";
+    const resources = resourcesFor(sheet.icons).replace(/>>$/, `/Properties << ${sheet.layers.join(" ")} >> >>`);
+    document.set(pageIds[index], `<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 ${num(sheet.width * PX)} ${num(sheet.height * PX)}] /Resources ${resources} /Contents [${sheet.contents.map(id => id + " 0 R").join(" ")}] /Annots [${sheet.annots.map(id => id + " 0 R").join(" ")}]${openAction} >>`);
   });
 
   document.set(pagesId, `<< /Type /Pages /Kids [${pageIds.map(id => id + " 0 R").join(" ")}] /Count ${pageIds.length} >>`);
@@ -420,11 +446,15 @@ function buildPdf(spec) {
   const outlineItems = spec.outline.map(() => document.reserve());
   spec.outline.forEach((item, index) => {
     const links = [index > 0 ? `/Prev ${outlineItems[index - 1]} 0 R` : "", index < outlineItems.length - 1 ? `/Next ${outlineItems[index + 1]} 0 R` : ""].join(" ");
-    document.set(outlineItems[index], `<< /Title ${textString(item.title)} /Parent ${outlineRoot} 0 R ${links} /Dest [${pageIds[item.page]} 0 R /XYZ 0 ${num(spec.pages[item.page].height * PX)} null] >>`);
+    document.set(outlineItems[index], `<< /Title ${textString(item.title)} /Parent ${outlineRoot} 0 R ${links} /Dest [${pageIds[spec.pages[item.page].phys]} 0 R /XYZ 0 ${num(sheets[spec.pages[item.page].phys].height * PX)} null] >>`);
   });
   document.set(outlineRoot, `<< /Type /Outlines /First ${outlineItems[0]} 0 R /Last ${outlineItems[outlineItems.length - 1]} 0 R /Count ${outlineItems.length} >>`);
+  // No /Order entry: the layers are the program's business and stay out of the Layers panel.
+  // Each operation opens on its first layout.
+  const layers = [], layersOff = [];
+  spec.pages.forEach((page, index) => { if (!page.layer) return; layers.push(layerIds[index] + " 0 R"); if (!page.open) layersOff.push(layerIds[index] + " 0 R"); });
   const infoId = document.add(`<< /Title ${textString(spec.title)} /Subject ${textString(spec.subject)} /Creator (BT1101 Prose Lab pdf/build.js) /Producer (BT1101 Prose Lab) /BT1101Version ${textString(spec.version)} >>`);
-  document.set(catalogId, `<< /Type /Catalog /Pages ${pagesId} 0 R /AcroForm ${acroFormId} 0 R /Names << /JavaScript << /Names [${scripts}] >> >> /Outlines ${outlineRoot} 0 R /PageMode /UseNone /PageLayout /OneColumn /ViewerPreferences << /DisplayDocTitle true >> /OpenAction [${pageIds[0]} 0 R /FitH ${num(spec.pages[0].height * PX)}] /Lang (en-SG)${spec.closeScript ? ` /AA << /WC ${jsAction(document, spec.closeScript)} >>` : ""} >>`);
+  document.set(catalogId, `<< /Type /Catalog /Pages ${pagesId} 0 R /AcroForm ${acroFormId} 0 R /Names << /JavaScript << /Names [${scripts}] >> >> /Outlines ${outlineRoot} 0 R /PageMode /UseNone /PageLayout /SinglePage /ViewerPreferences << /DisplayDocTitle true >> /OpenAction [${pageIds[0]} 0 R /FitH ${num(sheets[0].height * PX)}] /Lang (en-SG)${layers.length ? ` /OCProperties << /OCGs [${layers.join(" ")}] /D << /BaseState /ON /OFF [${layersOff.join(" ")}] >> >>` : ""}${spec.closeScript ? ` /AA << /WC ${jsAction(document, spec.closeScript)} >>` : ""} >>`);
   return document.serialize(catalogId, infoId, spec.headerComment);
 }
 

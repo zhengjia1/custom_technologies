@@ -59,7 +59,11 @@ function createAcrobat(options) {
   const display = { visible: 0, hidden: 1, noPrint: 2, noView: 3 };
   function field(name) {
     if (!fields[name]) fields[name] = {
-      name, value: "", display: 0, readonly: false, items: null, caption: null, fillColor: null, textColor: null,
+      name, _value: "",
+      // Acrobat runs a text field's Validate action when a script sets its value.
+      get value() { return this._value; },
+      set value(next) { this._value = next; if (options.onScriptSet) options.onScriptSet(this, next); },
+      display: 0, readonly: false, items: null, caption: null, fillColor: null, textColor: null,
       setItems(items) { this.items = items.map(item => Array.isArray(item) ? item.slice() : [item, item]); this.value = ""; },
       buttonSetCaption(caption) { this.caption = String(caption); },
       buttonGetCaption() { return this.caption; },
@@ -67,8 +71,10 @@ function createAcrobat(options) {
     };
     return fields[name];
   }
+  const layers = (options.layers || []).map(layer => ({ name: layer.name, state: layer.on }));
   const doc = {
     delay: false,
+    getOCGs: () => layers,
     getField: name => (options.known && !options.known.has(name) ? null : field(name)),
     get pageNum() { return pageNum; },
     set pageNum(value) { pageNum = value; pendingPage = value; }
@@ -83,13 +89,40 @@ function createAcrobat(options) {
     clearTimeOut(timer) { const index = this.timers.indexOf(timer); if (index >= 0) this.timers.splice(index, 1); }
   };
   const console = { println: message => log.push(String(message)), show() {}, clear() {} };
-  return { doc, app, display, console, fields, log, alerts, field, get focused() { return focused; }, clearFocus() { focused = null; }, takePendingPage() { const page = pendingPage; pendingPage = null; return page; } };
+  return { doc, app, display, console, fields, log, alerts, field, layers, get focused() { return focused; }, clearFocus() { focused = null; }, takePendingPage() { const page = pendingPage; pendingPage = null; return page; } };
 }
 
-function loadPdfScript(seed) {
+// options.saved: behave like a copy of the PDF saved after use, whose fields no longer hold
+// what the build drew (the program must then write every field instead of assuming).
+function loadPdfScript(seed, options) {
+  options = options || {};
   const script = fs.readFileSync(path.join(__dirname, "..", ".build", "document-script.js"), "utf8");
   const registry = JSON.parse(/export const REGISTRY = (.*);\n/.exec(fs.readFileSync(path.join(__dirname, "..", ".build", "site-data.js"), "utf8"))[1]);
-  const acrobat = createAcrobat({ known: new Set(Object.keys(registry.fields)) });
+  let api = null;
+  const echoes = { count: 0 };
+  const acrobat = createAcrobat({
+    known: new Set(Object.keys(registry.fields)),
+    // As the file opens: each operation's first layout showing. Acrobat does not save layer
+    // states, so a saved copy opens the same way.
+    layers: registry.pages.filter(page => page.layer).map(page => ({ name: page.layer, on: Boolean(page.first) })),
+    onScriptSet(target, value) {
+      const spec = registry.fields[target.name];
+      if (!api || !spec || (spec.k !== "text" && spec.k !== "search")) return;
+      echoes.count++;
+      api.commit({ target, value: String(value), rc: true });
+    }
+  });
+  // The fields as the build drew them: shown and empty, badges hidden, switches off, notes
+  // and the status line holding their built-in text.
+  const builtStatus = JSON.parse(/BT_pristine = BT_doc\.getField\('p0\.status'\)\.value === ("(?:[^"\\]|\\.)*")/.exec(script)[1]);
+  Object.keys(registry.fields).forEach(name => {
+    const spec = registry.fields[name], target = acrobat.field(name);
+    if (spec.k === "badge" || spec.h) target.display = acrobat.display.hidden;
+    if (spec.k === "check") target._value = "Off";
+    if (spec.v !== undefined) target._value = spec.v;
+    if (spec.k === "status") target._value = options.saved ? "Ready" : builtStatus;
+    if (options.saved && (spec.k === "out" || spec.k === "text")) target._value = "left over from an earlier session";
+  });
   const sandbox = { app: acrobat.app, display: acrobat.display, console: acrobat.console, color: {}, util: {} };
   const context = vm.createContext(sandbox);
   stripToES5(context);
@@ -97,11 +130,12 @@ function loadPdfScript(seed) {
   vm.runInContext("Math.random = __random;", Object.assign(context, { __random: seededRandom(seed || 777) }));
   // Acrobat runs document scripts with `this` bound to the Doc.
   Object.defineProperty(context, "getField", { value: acrobat.doc.getField });
+  Object.defineProperty(context, "getOCGs", { value: acrobat.doc.getOCGs });
   Object.defineProperty(context, "pageNum", { get: () => acrobat.doc.pageNum, set: value => { acrobat.doc.pageNum = value; } });
   const started = Date.now();
   vm.runInContext(script, context, { filename: "document-script.js" });
   const bootMs = Date.now() - started;
-  const api = vm.runInContext("({ commit: BT_commit, toggle: BT_toggle, press: BT_press, page: BT_page, bridge: BT1101 })", context);
+  api = vm.runInContext("({ commit: BT_commit, toggle: BT_toggle, press: BT_press, page: BT_page, nav: BT_nav, key: BT_key, bridge: BT1101 })", context);
 
   // Delivers events like Acrobat: Validate for text/combo, Mouse Up for buttons and checkboxes,
   // then Page Open for any page the script navigated to.
@@ -109,21 +143,35 @@ function loadPdfScript(seed) {
   const runTimers = () => { for (let guard = 0; guard < 20 && acrobat.app.timers.length; guard++) { const timer = acrobat.app.timers.shift(); vm.runInContext(timer.code, context); } };
   const followNavigation = () => { let page; runTimers(); while ((page = acrobat.takePendingPage()) !== null) { api.page(page); runTimers(); } };
   const session = {
-    acrobat, registry, api, bootMs, context,
+    acrobat, registry, api, bootMs, context, echoes,
+    // A click on a sidebar entry.
+    nav(index) { api.nav(index); followNavigation(); },
     page(index) { acrobat.doc.pageNum = index; acrobat.takePendingPage(); api.page(index); followNavigation(); },
     // Opens pages in quick succession, as scrolling does, without letting time pass between them.
     scrollThrough(indexes) { indexes.forEach(index => { acrobat.doc.pageNum = index; api.page(index); }); acrobat.takePendingPage(); followNavigation(); },
     // Acrobat hands a multi-line field's text to scripts with "\r" between lines.
-    type(name, value) { value = String(value).replace(/\r?\n/g, "\r"); const event = { target: acrobat.fields[name] || acrobat.field(name), value, rc: true }; api.commit(event); acrobat.field(name).value = event.value; followNavigation(); },
+    type(name, value) { value = String(value).replace(/\r?\n/g, "\r"); const event = { target: acrobat.fields[name] || acrobat.field(name), value, rc: true }; api.commit(event); acrobat.field(name)._value = event.value; followNavigation(); },
+    // Types into a box one key at a time without leaving it, then lets the typing pause.
+    // The field keeps its old value (Acrobat stores the new one only on leaving the box).
+    keys(name, text) {
+      const target = acrobat.field(name);
+      let shown = String(target._value || "");
+      String(text).split("").forEach(char => { api.key({ target, value: shown, change: char, selStart: shown.length, selEnd: shown.length, willCommit: false, rc: true }); shown += char; });
+      runTimers();
+      return shown;
+    },
     // Opens a dropdown's pop-up menu and picks the item with that return value ("@index").
     choose(name, exportValue) { const spec = registry.fields[name]; const picker = acrobat.field(spec && spec.p ? spec.p : name); if (picker.readonly) return false; acrobat.app.nextMenuChoice = exportValue; api.press({ target: picker }); followNavigation(); return true; },
     menuFor(name) { const spec = registry.fields[name]; acrobat.app.nextMenuChoice = null; api.press({ target: acrobat.field(spec.p) }); return acrobat.app.menus[acrobat.app.menus.length - 1] || []; },
     // Acrobat does not run actions on read-only buttons.
     click(name) { if (acrobat.field(name).readonly) return; api.press({ target: acrobat.field(name) }); followNavigation(); },
-    check(name, on) { const target = acrobat.field(name); target.value = on ? "Yes" : "Off"; api.toggle({ target }); followNavigation(); },
+    check(name, on) { const target = acrobat.field(name); target._value = on ? "Yes" : "Off"; api.toggle({ target }); followNavigation(); },
     fieldsOn(pageIndex) { return registry.pages[pageIndex].fields.map(name => Object.assign({ spec: registry.fields[name] }, acrobat.fields[name] || { name })); },
     pageOf(id) { return registry.pages.findIndex(page => page.op === id); },
-    current() { return acrobat.doc.pageNum; },
+    // The layout in use (an index into registry.pages); its PDF page is registry.pages[n].phys.
+    current() { return api.bridge.currentPage(); },
+    // Which layouts Acrobat is displaying on the page in view: exactly one for a layered page.
+    showing() { return registry.pages.map((page, index) => index).filter(index => registry.pages[index].phys === acrobat.doc.pageNum && (!registry.pages[index].layer || acrobat.layers.some(layer => layer.name === registry.pages[index].layer && layer.state))); },
     errors() { return api.bridge ? api.bridge.errors.slice() : ["bridge did not start"]; }
   };
   return session;

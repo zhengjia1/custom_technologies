@@ -19,6 +19,11 @@ const { sweep } = require("./sweep.js");
   result.problems.forEach(problem => console.log("   " + problem));
   if (result.problems.length) failed = true;
 
+  console.log("3. The same, on a copy saved after use (fields no longer as built)");
+  const saved = sweep(31, { saved: true });
+  saved.problems.forEach(problem => console.log("   " + problem));
+  if (saved.problems.length) failed = true;
+
   console.log(failed ? "\nFAILED" : "\nAll checks passed.");
   process.exit(failed ? 1 : 0);
 })();

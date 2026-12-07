@@ -234,6 +234,7 @@ export class Node extends EventTarget {
     this.childNodes.splice(index, 1);
     node.parentNode = null;
     const document = this.ownerDocument || this;
+    if (node.nodeType === 1 && document._classIndex) document._indexEpoch++;
     if (document._activeElement && node.contains(document._activeElement)) document._activeElement = null;
     queueChildListRecord(this, [], [node]);
     return node;
@@ -346,10 +347,11 @@ export class Element extends Node {
   setAttribute(name, value) {
     name = String(name).toLowerCase(); value = String(value);
     if (name.lastIndexOf("data-", 0) === 0) { this.dataset[camelData(name)] = value; return; }
-    if (this._values[name] === undefined) this._attributes.push({ name, value });
+    const previous = this._values[name];
+    if (previous === undefined) this._attributes.push({ name, value });
     else for (let i = 0; i < this._attributes.length; i++) if (this._attributes[i].name === name) this._attributes[i].value = value;
     this._values[name] = value;
-    this._changed(name);
+    this._changed(name, previous !== value);
   }
   removeAttribute(name) {
     name = String(name).toLowerCase();
@@ -357,10 +359,14 @@ export class Element extends Node {
     if (this._values[name] === undefined) return;
     delete this._values[name];
     for (let i = 0; i < this._attributes.length; i++) if (this._attributes[i].name === name) { this._attributes.splice(i, 1); break; }
-    this._changed(name);
+    this._changed(name, true);
   }
-  _changed(name) {
-    if (name === "class") this._classes = null;
+  _changed(name, different) {
+    if (name === "class") {
+      this._classes = null;
+      const document = this.ownerDocument;
+      if (different && document && document._classIndex && this.isConnected) { document._indexEpoch++; document._indexClasses(this); }
+    }
     if (name === "id" && this._values.id !== undefined && this.ownerDocument && this.isConnected) this.ownerDocument._registerId(this);
     this._attributeChanged(name);
   }
@@ -699,6 +705,11 @@ export class Document extends Node {
     this._ids = {};
     this._idMisses = {};
     this._idVersion = 0;
+    // class -> connected elements carrying it, kept for classes a document-wide search has
+    // asked for. Entries can go stale (class dropped, element removed); a list is checked
+    // again before use whenever _indexEpoch has moved since it was last checked.
+    this._classIndex = Object.create(null);
+    this._indexEpoch = 0;
     this._activeElement = null;
     this.readyState = "complete";
     this.visibilityState = "visible";
@@ -737,9 +748,53 @@ export class Document extends Node {
     if (!current || current === element || !current.isConnected || current._values.id !== element._values.id) this._ids[element._values.id] = element;
     this._idVersion++;
   }
+  _indexClasses(element) {
+    const tokens = element._classes || element._classTokens();
+    for (let i = 0; i < tokens.length; i++) {
+      const list = this._classIndex[tokens[i]];
+      if (!list) continue;
+      const marks = element._indexed || (element._indexed = Object.create(null));
+      if (marks[tokens[i]]) continue;
+      marks[tokens[i]] = true;
+      list.push(element);
+      // Elements that were removed stay listed until the next check; do not let them pile up.
+      if (list.length > list._checked * 2 + 256) this._checkClassList(tokens[i], list);
+    }
+  }
+  _checkClassList(name, list) {
+    let kept = 0;
+    for (let i = 0; i < list.length; i++) {
+      const element = list[i];
+      if ((element._classes || element._classTokens()).indexOf(name) >= 0 && element.isConnected) list[kept++] = element;
+      else delete element._indexed[name];
+    }
+    list.length = kept;
+    list._checked = kept;
+    list._epoch = this._indexEpoch;
+  }
+  // The connected elements with this class, in no particular order.
+  _withClass(name) {
+    let list = this._classIndex[name];
+    if (list) { if (list._epoch !== this._indexEpoch) this._checkClassList(name, list); return list; }
+    list = this._classIndex[name] = [];
+    const walk = node => {
+      const children = node.childNodes;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (child.nodeType !== 1) continue;
+        if ((child._classes || child._classTokens()).indexOf(name) >= 0) { (child._indexed || (child._indexed = Object.create(null)))[name] = true; list.push(child); }
+        if (child.childNodes.length) walk(child);
+      }
+    };
+    walk(this);
+    list._checked = list.length;
+    list._epoch = this._indexEpoch;
+    return list;
+  }
   _registerTree(node) {
     if (node.nodeType !== 1) return;
     if (node._values.id !== undefined) this._registerId(node);
+    if (node._values["class"] !== undefined) this._indexClasses(node);
     for (let i = 0; i < node.childNodes.length; i++) this._registerTree(node.childNodes[i]);
   }
   _lookupId(id) {
@@ -1052,22 +1107,78 @@ function matchesNth(position, argument) {
   if (a === 0) return position === b;
   return (position - b) / a >= 0 && (position - b) % a === 0;
 }
-function matchesComplex(element, parts, scope) {
-  // parts are right-to-left; parts[i].combinator joins parts[i] to parts[i+1].
-  const step = (node, index) => {
-    if (!matchesCompound(node, parts[index].compound, scope)) return false;
-    if (index === parts.length - 1) return true;
-    const combinator = parts[index].combinator;
-    if (combinator === ">") { const parent = node.parentNode; return Boolean(parent && parent.nodeType === 1 && step(parent, index + 1)); }
-    if (combinator === " ") { let parent = node.parentNode; while (parent && parent.nodeType === 1) { if (step(parent, index + 1)) return true; parent = parent.parentNode; } return false; }
-    if (combinator === "+") { const previous = node.previousElementSibling; return Boolean(previous && step(previous, index + 1)); }
-    if (combinator === "~") { let previous = node.previousElementSibling; while (previous) { if (step(previous, index + 1)) return true; previous = previous.previousElementSibling; } return false; }
-    return false;
-  };
-  return step(element, 0);
+// parts are right-to-left; parts[i].combinator joins parts[i] to parts[i+1].
+function matchesFrom(node, parts, index, scope) {
+  if (!matchesCompound(node, parts[index].compound, scope)) return false;
+  if (index === parts.length - 1) return true;
+  const combinator = parts[index].combinator;
+  if (combinator === ">") { const parent = node.parentNode; return Boolean(parent && parent.nodeType === 1 && matchesFrom(parent, parts, index + 1, scope)); }
+  if (combinator === " ") { let parent = node.parentNode; while (parent && parent.nodeType === 1) { if (matchesFrom(parent, parts, index + 1, scope)) return true; parent = parent.parentNode; } return false; }
+  if (combinator === "+") { const previous = node.previousElementSibling; return Boolean(previous && matchesFrom(previous, parts, index + 1, scope)); }
+  if (combinator === "~") { let previous = node.previousElementSibling; while (previous) { if (matchesFrom(previous, parts, index + 1, scope)) return true; previous = previous.previousElementSibling; } return false; }
+  return false;
 }
 function matchesSelectorList(element, list, scope) {
-  for (let i = 0; i < list.length; i++) if (matchesComplex(element, list[i], scope)) return true;
+  for (let i = 0; i < list.length; i++) if (matchesFrom(element, list[i], 0, scope)) return true;
+  return false;
+}
+// A search visits every element under its root, and nearly all of them fail on the tag or
+// first class of the selector's last compound. Those two are tested in the loop itself,
+// so the full matcher only runs on likely candidates.
+function quickTests(list) {
+  if (list._quick) return list._quick;
+  const quick = list.map(parts => { const compound = parts[0].compound; return { tag: compound.tag, cls: compound.classes.length ? compound.classes[0] : null, id: compound.ids.length ? compound.ids[0] : null, parts }; });
+  // Every alternative names a class or an id: the document's indexes can supply the candidates.
+  quick.indexed = quick.every(test => test.cls !== null || test.id !== null);
+  list._quick = quick;
+  return quick;
+}
+// Child positions from the document down to the node; comparing two gives document order.
+function treePath(node) {
+  const path = [];
+  for (let parent = node.parentNode; parent; node = parent, parent = node.parentNode) path.push(parent.childNodes.indexOf(node));
+  return path.reverse();
+}
+function comparePaths(a, b) {
+  const length = Math.min(a.length, b.length);
+  for (let i = 0; i < length; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+const INDEXED_LIMIT = 32;
+// A document-wide search answered from the class and id indexes instead of visiting every
+// element. Returns null when that would not be cheaper (many matches to put in order).
+function indexedMatches(document, quick, firstOnly) {
+  const found = [];
+  for (let j = 0; j < quick.length; j++) {
+    const test = quick[j];
+    let candidates;
+    if (test.id !== null) { const element = document._lookupId(test.id); candidates = element ? [element] : []; }
+    else candidates = document._withClass(test.cls);
+    for (let i = 0; i < candidates.length; i++) {
+      const candidate = candidates[i];
+      if (test.tag !== null && candidate.localName !== test.tag) continue;
+      if (found.indexOf(candidate) >= 0 || !matchesFrom(candidate, test.parts, 0, null)) continue;
+      found.push(candidate);
+      if (found.length > INDEXED_LIMIT) return null;
+    }
+  }
+  if (found.length < 2) return found;
+  const ordered = found.map(element => ({ element, path: treePath(element) })).sort((a, b) => comparePaths(a.path, b.path)).map(entry => entry.element);
+  return firstOnly ? [ordered[0]] : ordered;
+}
+function collectMatches(node, quick, scope, results, firstOnly) {
+  const children = node.childNodes;
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child.nodeType !== 1) continue;
+    for (let j = 0; j < quick.length; j++) {
+      const test = quick[j];
+      if (test.tag !== null && child.localName !== test.tag) continue;
+      if (test.cls !== null && (child._classes || child._classTokens()).indexOf(test.cls) < 0) continue;
+      if (matchesFrom(child, test.parts, 0, scope)) { results.push(child); if (firstOnly) return true; break; }
+    }
+    if (child.childNodes.length && collectMatches(child, quick, scope, results, firstOnly)) return true;
+  }
   return false;
 }
 // "#id" alone is the website's commonest lookup ($("#id")); answer it from the index.
@@ -1084,17 +1195,12 @@ function querySelectorFrom(root, selector, firstOnly, preParsed) {
   const list = preParsed ? [selector] : parseSelector(selector);
   const scope = root.nodeType === 1 ? root : null;
   const results = [];
-  const walk = node => {
-    const children = node.childNodes;
-    for (let i = 0; i < children.length; i++) {
-      const child = children[i];
-      if (child.nodeType !== 1) continue;
-      if (matchesSelectorList(child, list, scope)) { results.push(child); if (firstOnly) return true; }
-      if (walk(child)) return true;
-    }
-    return false;
-  };
-  walk(root);
+  const quick = quickTests(list);
+  if (quick.indexed && root.nodeType === 9 && root._classIndex) {
+    const indexed = indexedMatches(root, quick, firstOnly);
+    if (indexed) return indexed;
+  }
+  collectMatches(root, quick, scope, results, firstOnly);
   return results;
 }
 
