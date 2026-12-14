@@ -8,7 +8,7 @@ Graphite turns a spreadsheet into an interactive chart, entirely in the browser.
 old Flask backend: there is no server for rendering, and the user's data never leaves their device
 unless they choose **Save to Cloud**.
 
-Four pages, each a single self-contained `index.html` (no build step, no framework):
+Six pages, each a single self-contained `index.html` (no build step, no framework):
 
 | Page | Folder | Chart | Live at |
 |---|---|---|---|
@@ -16,13 +16,15 @@ Four pages, each a single self-contained `index.html` (no build step, no framewo
 | Graphite Combo | `combo/index.html` | Bars (left axis) + one line (right axis) | under `zhengjia.dev/graphite/…` |
 | Graphite Histogram | `histogram/index.html` | Bars per bin, value labels | under `zhengjia.dev/graphite/…` |
 | Graphite Results | `results/index.html` | Students per score group (bars) + calculated percentile (line, 0–100%) | under `zhengjia.dev/graphite/…` |
+| Graphite Bar Chart | `barchart/index.html` | Horizontal grouped bars, one bar per number column | under `zhengjia.dev/graphite/…` |
+| Graphite Bar Chart Adjust | `barchart_adjust/index.html` | Horizontal bars, largest first; "Adjust for:" switches swap in other columns | under `zhengjia.dev/graphite/…` |
 
 Look and feel follows zhengjia.dev: random background photo from `cdn.zhengjia.dev/static/N.jpg`,
 Adobe Clean font, dark inputs with a gradient border that glows only on focus.
 
 **Dark mode is the default.** A round ☀/☾ button (top-right of the start screen, end of the chart
 toolbar; `[data-theme-toggle]`) switches to light. The choice is saved in `localStorage`
-(`graphite-theme`, shared by all four pages) and applied by a small `<head>` script before first
+(`graphite-theme`, shared by all six pages) and applied by a small `<head>` script before first
 paint (`<html data-theme="dark|light">`); light mode is a block of `html[data-theme="light"]` CSS
 overrides. Charts get theme colours from `chartTheme()` (Flourish dotted-key settings: layout
 background/font, axis lines/gridlines/ticks/titles, popups, Results' quartile lines), merged into
@@ -42,15 +44,21 @@ histogram/index.html       Graphite Histogram
 histogram/samples/*.xlsx   Histogram sample datasets
 results/index.html         Graphite Results
 results/data.xlsx          Example exam-results data (also the built-in ?id=sample)
+barchart/index.html        Graphite Bar Chart
+barchart_adjust/index.html Graphite Bar Chart Adjust
+barchart_adjust/samples/   Bar Chart Adjust sample datasets
 samples/*.xlsx             Graphite (line chart) sample datasets
 tools/update_samples.py    Downloads official data and rebuilds all sample files + the pages' sample lists
 update_samples.bat         Double-click wrapper for the above (installs openpyxl if missing)
+tools/upload_pages.py      Uploads the six index.html pages to B2 (key in B2_API_KEY)
+upload_pages.bat           Double-click wrapper for the above
+tools/csv_to_link.py       csv_to_link(path, page): CSV file -> #data= link (chart drawn from the link)
 test.xlsx                  Ad-hoc test spreadsheet
 ```
 
-**The four pages are near-copies with no shared code.** Combo was generated from the Graphite page,
-Histogram and Results from Combo, and all have since diverged. A fix to shared behaviour (parsing,
-validation, cloud save, sandboxing…) must be applied to **all four files** by hand.
+**The six pages are near-copies with no shared code.** Combo was generated from the Graphite page,
+Histogram and Results from Combo, Bar Chart and Bar Chart Adjust from Histogram, and all have since diverged. A fix to shared behaviour (parsing,
+validation, cloud save, sandboxing…) must be applied to **all six files** by hand.
 
 ## How a page works
 
@@ -92,7 +100,7 @@ validation, cloud save, sandboxing…) must be applied to **all four files** by 
 | Graphite | `cdn.zhengjia.dev/graph/static/supp_1.js`, `supp_2.css`, `supp_3a.css`, `embedded.js` (old Flourish line template) |
 | Combo, Histogram, Results | `cdn.zhengjia.dev/graphite/combo/template.js`, `bundle.css`, `choices.min.css`, `icons/` (Flourish "Line, bar and pie charts" template 118910 v4) + Graphite's `graph/static/embedded.js` |
 
-Histogram and Results deliberately **reuse** the combo chart files (they point at `/graphite/combo/`);
+Histogram, Results, Bar Chart and Bar Chart Adjust deliberately **reuse** the combo chart files (they point at `/graphite/combo/`);
 the Flourish exports were identical apart from a hidden credit string.
 
 ### Chart settings worth knowing
@@ -102,6 +110,19 @@ the Flourish exports were identical apart from a hidden credit string.
 - Combo/Histogram set `layout.body_font` to Source Sans Pro so they match Graphite's charts
   (the template's default is Canva Sans).
 - Histogram: `legend_mode` is `off` for one series (as in the export), `auto` for several.
+- Bar Chart: `chart_type: "bar_grouped"` (settings from the user's Flourish export, template 127925 v3;
+  the hosted 118910 v4 supports the same mode, so no new chart files). In bar mode `x` is the value
+  axis along the bottom and `y` the categories down the side, so the page's "Category Axis Title"
+  goes to `y.title` and "Value Axis Title" to `x.title`. Saved `kind` is `"barchart"`. No sample datasets.
+- Bar Chart Adjust (`kind: "barchart_adjust"`): first number column is shown; every further column becomes an
+  **"Adjust for:" switch** (at most one on; off = back to the first column), drawn by `adjustControls`
+  (injected via `toString()`) into the chart's controls row `#fl-layout-controls`. Largest bar on top.
+  A switch animates in **two steps** (each `data_trans_duration`, 800 ms): bars grow/shrink in place, then
+  slide into the new order. So `sort_mode` is `"data"` and the page sets the row order itself.
+  **For a smooth morph the chart has ONE series and the switch swaps its values**: it assigns a *new*
+  array to `template.data.data` (editing values in place isn't noticed) and calls `template.update()`. Switching series (the template's `series_filter`) or renaming the series makes the
+  chart fade in new bars instead of moving the old ones, so the series name is fixed (Value Axis Title,
+  else "Value") and is what popups show.
 - Results: percentile = **% of students at or below** each group (running total ÷ total, 1 dp).
   Groups are sorted by the number their label starts with (`85`, `41-45`); if any label doesn't
   start with a number (e.g. letter grades) the table's order is used, lowest first. Only the
@@ -182,8 +203,8 @@ All samples come from official Singapore open data, downloaded by `tools/update_
 (run `update_samples.bat`). It never uploads anything.
 
 - `GROUPS` in the script = Graphite → `samples/`, Combo → `combo/samples/`,
-  Histogram → `histogram/samples/`, each with its page and CDN folder. Every run processes all
-  groups (18 files today) and ends with "Checked all N sample files across M pages".
+  Histogram → `histogram/samples/`, Bar Chart Adjust → `barchart_adjust/samples/`, each with its page and
+  CDN folder. Every run processes all groups (20 files today) and ends with "Checked all N sample files across M pages".
 - Before downloading anything it checks coverage and stops if something would be missed: any
   `index.html` in the project with a `// SAMPLES:BEGIN` list that isn't in `GROUPS`, or any `.xlsx`
   in a sample folder that no dataset builds. **Adding a new chart type = add its datasets and a
@@ -209,11 +230,14 @@ Data-source quirks the script already handles:
 
 ## Deploying
 
-Everything is uploaded manually (do **not** upload to Backblaze/the CDN from scripts or agents):
+The six pages are uploaded with `upload_pages.bat` (`tools/upload_pages.py`): it replaces
+`graphite/…/index.html` in the B2 bucket, skipping pages that are already identical, and needs the
+application key in the `B2_API_KEY` environment variable. Only the user runs it; agents don't.
+Everything else is uploaded by hand:
 
-- Pages → wherever zhengjia.dev serves them. Results needs no extra CDN files and has no samples.
+- Pages → `upload_pages.bat` (above). Results needs no extra CDN files and has no samples.
 - Sample files → `cdn.zhengjia.dev/graphite/samples/`, `/graphite/combo/samples/`,
-  `/graphite/histogram/samples/`. Upload the files **before** the page whose `v=` tags point at them.
+  `/graphite/histogram/samples/`, `/graphite/barchart_adjust/samples/`. Upload the files **before** the page whose `v=` tags point at them.
 - Chart files → `cdn.zhengjia.dev/graphite/combo/` (from `combo/static/`; `embedded.js` there is unused).
 
 Last checked (19 Oct 2026): chart files `template.js`, `bundle.css`, `choices.min.css` and the
@@ -235,6 +259,7 @@ chart reaches the bottom of the frame.
 
 ## Workflow
 
-- Uploading/deploying is done by hand; don't push to Backblaze or the CDN automatically.
+- Uploading is done by the user (by hand, or `upload_pages.bat` for the pages); agents don't upload.
 - Local testing uses VS Code Live Server; mobile checks use Chrome device emulation on the live site.
-- No secrets belong in this repo: Worker keys live only in Cloudflare's secret settings.
+- No secrets belong in this repo: Worker keys live only in Cloudflare's secret settings, and the B2
+  application key only in the `B2_API_KEY` environment variable.

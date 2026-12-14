@@ -231,6 +231,7 @@
   html[data-theme="light"] .hint,
   html[data-theme="light"] #error,
   html[data-theme="light"] .link-btn { text-shadow: none; }
+  html[data-theme="light"] .input { color: #1d1d1f; } /* typed text; dark mode uses white */
   html[data-theme="light"] .input::placeholder { color: #777; }
   html[data-theme="light"] .toggle button.active { color: #fff; } /* white on the grey highlight */
   html[data-theme="light"] .input:not(:focus) {
@@ -1024,7 +1025,7 @@
     $("frame").srcdoc = "";
     $("viewer").classList.remove("show");
     $("setup").style.display = "";
-    if (location.search) history.replaceState(null, "", location.pathname);
+    if (location.search || location.hash) history.replaceState(null, "", location.pathname);
   });
 
   // Open the editor pre-filled with the shared graph, as pasted data the viewer can change.
@@ -1146,9 +1147,11 @@
   })();
 
   // #data=<base64url CSV> (made by tools/csv_to_link.py): decode to CSV text, then draw it as pasted data
+  // no title or axis titles (see buildGraphHtml); the line chart's search bar says "Search"
   var linkData = new URLSearchParams(location.hash.slice(1)).get("data");
   if (linkData) {
     try {
+      if ($("searchbar")) $("searchbar").value = "Search";
       var bin = atob(linkData.replace(/-/g, "+").replace(/_/g, "/"));
       $("paste").value = new TextDecoder().decode(Uint8Array.from(bin, function (c) { return c.charCodeAt(0); }));
       document.querySelector('#toggle [data-mode="paste"]').click();
@@ -1206,7 +1209,7 @@
   // v = hash of the data, so updated files get a new URL and skip the CDN's 7-day cache.
   var SAMPLES = [
     // SAMPLES:BEGIN
-    { file: "hdb_prices", v: "faca5b6f", title: "HDB resale prices", summary: "7,411 flats sold · Jul 2026 – Sep 2026 · HDB", axes: { x: "Resale price", y: "Number of flats sold" } },
+    { file: "hdb_prices", v: "1a94d301", title: "HDB resale prices", summary: "6,512 flats sold · Sep 2026 – Nov 2026 · HDB", axes: { x: "Resale price", y: "Number of flats sold" } },
     { file: "age", v: "a6124dd9", title: "Residents by age & sex", summary: "At end June 2026 · by 5-year age group · SingStat", axes: { x: "Age (years)", y: "Residents" } },
     { file: "household_income", v: "06269ac3", title: "Household income", summary: "Census 2020 · resident households · SingStat", axes: { x: "Monthly household income from work", y: "Resident households" } },
     { file: "income", v: "7068a8b7", title: "Income from work", summary: "Census 2020 · employed residents aged 15+ · SingStat", axes: { x: "Gross monthly income from work", y: "Employed residents" } },

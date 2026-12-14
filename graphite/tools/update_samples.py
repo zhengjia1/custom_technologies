@@ -1,13 +1,13 @@
 """
-Refresh the sample datasets of Graphite (line charts), Graphite Combo and Graphite Histogram from official
+Refresh the sample datasets of Graphite (line charts), Combo, Histogram and Bar Chart Adjust from official
 Singapore open data.
 
     python tools/update_samples.py
 
 1. Downloads the latest figures from the SingStat Table Builder and data.gov.sg APIs.
-2. Rebuilds samples/, combo/samples/ and histogram/samples/<name>.xlsx, but only for datasets whose
+2. Rebuilds samples/, combo/samples/, histogram/samples/ and barchart_adjust/samples/<name>.xlsx, but only for datasets whose
    numbers actually changed.
-3. Updates the sample lists in index.html, combo/index.html and histogram/index.html (date ranges + a version tag
+3. Updates the sample lists in each of those pages' index.html (date ranges + a version tag
    per file, so the CDN's 7-day cache can't serve an old copy once the new file is uploaded).
 
 Nothing is uploaded; upload the changed files yourself afterwards.
@@ -526,6 +526,98 @@ def hist_household_size():
 HISTOGRAM_DATASETS = [("hdb_prices", hist_hdb_prices), ("age", hist_age), ("household_income", hist_household_income),
                       ("income", hist_income), ("household_size", hist_household_size)]
 
+def adjust_hdb_towns():
+    """Median HDB resale price by town (last 3 complete months), and the same per sq m and per year of lease left."""
+    rid = "d_8b84c4ee58e3cfc0ece0d773c8ca6abc"
+    q = urllib.parse.urlencode({"resource_id": rid, "limit": 1, "sort": "month desc"})
+    latest = get_json(f"https://data.gov.sg/api/action/datastore_search?{q}")["result"]["records"][0]["month"]
+    y, m = map(int, latest.split("-"))
+    today = date.today()
+    if (y, m) == (today.year, today.month):  # this month is still being registered
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    months = []
+    for _ in range(3):
+        months.insert(0, f"{y}-{m:02d}")
+        y, m = (y, m - 1) if m > 1 else (y - 1, 12)
+    towns = {}
+    for month in months:
+        offset = 0
+        while True:
+            q = urllib.parse.urlencode({"resource_id": rid, "limit": 5000, "offset": offset,
+                                        "filters": json.dumps({"month": month})})
+            result = get_json(f"https://data.gov.sg/api/action/datastore_search?{q}")["result"]
+            for r in result["records"]:
+                price, area = num(r["resale_price"]), num(r["floor_area_sqm"])
+                lease = re.match(r"(\d+) years?(?: (\d+) months?)?", r.get("remaining_lease") or "")
+                if not price or not area or not lease:
+                    continue
+                years = int(lease.group(1)) + int(lease.group(2) or 0) / 12
+                towns.setdefault(r["town"].title(), []).append((price, price / area, price / years))
+            offset += 5000
+            if offset >= result["total"] or not result["records"]:
+                break
+    if not towns:
+        raise RuntimeError("no resale transactions found")
+
+    def median(v):
+        v = sorted(v)
+        n = len(v)
+        return v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2
+
+    rows = [(town, round(median([s[0] for s in sales])), round(median([s[1] for s in sales])),
+             round(median([s[2] for s in sales])))
+            for town, sales in towns.items() if len(sales) >= 20]  # skip towns with too few sales
+    rows.sort(key=lambda r: -r[1])
+    sold = sum(len(v) for v in towns.values())
+    first = date(int(months[0][:4]), int(months[0][5:]), 1).strftime("%b %Y")
+    last = date(int(months[-1][:4]), int(months[-1][5:]), 1).strftime("%b %Y")
+    return dict(
+        title=f"Median HDB resale price by town, {first} – {last}", short="HDB resale prices by town",
+        summary=f"{sold:,} flats sold · {first} – {last} · HDB", freq="", org="HDB",
+        source="Source: HDB, Resale flat prices based on registration date from Jan 2017 onwards "
+               f"(data.gov.sg {rid}). Medians of resale flats registered in {first} – {last}: price, "
+               "price per sq m of floor area, and price per year of lease left. Towns with under 20 sales left out.",
+        header=["Town", "Median resale price", "Flat size (per sq m)", "Remaining lease (per year left)"],
+        rows=rows, label_fmt=None, value_fmts=['"$"#,##0'] * 3, widths={1: 20, 2: 18, 3: 18, 4: 22},
+        axes=dict(x="Town", y="Median price ($)"),
+    )
+
+
+def adjust_gdp_industry():
+    """GDP by industry in the latest year: current prices, and in chained 2015 dollars (inflation removed)."""
+    nominal_id, real_id = "d_d0db56a7c201c9a1e42c846d4fe6da8f", "d_9d1105cafc80c03d6273dcdeb5ad415a"
+    nominal, real = datagov(nominal_id), datagov(real_id)
+    years = [k for k in nominal[0] if re.fullmatch(r"\d{4}", k) and k in real[0]]
+    year = max(years, key=int)
+
+    def leaves(records):
+        """{industry: value} for the most detailed rows (those with no indented rows under them)."""
+        out, items = {}, [(len(r["DataSeries"]) - len(r["DataSeries"].lstrip()), r["DataSeries"].strip(), num(r[year]))
+                          for r in records]
+        for i, (depth, name, value) in enumerate(items):
+            has_children = i + 1 < len(items) and items[i + 1][0] > depth
+            if depth > 0 and not has_children and value is not None:
+                out[name] = value
+        return out
+
+    skip = {"Gross Value Added At Basic Prices", "Add: Taxes On Products"}
+    a, b = leaves(nominal), leaves(real)
+    rows = [(name, a[name], b[name]) for name in a if name in b and name not in skip]
+    rows = [(name.replace("Other Services - Others", "Other Services"), x, y) for name, x, y in rows]
+    rows.sort(key=lambda r: -r[1])
+    return dict(
+        title=f"GDP by industry, {year}", short="GDP by industry",
+        summary=f"Yearly · {year} · SingStat (via data.gov.sg)", freq="Yearly", org="SingStat",
+        source=f"Source: SingStat, Gross Domestic Product At Current Prices / In Chained (2015) Dollars, By Industry "
+               f"(SSIC 2020), Annual (data.gov.sg {nominal_id}, {real_id}). $ million, {year}.",
+        header=["Industry", "GDP (current prices)", "Inflation (2015 dollars)"],
+        rows=rows, label_fmt=None, value_fmts=["#,##0.0"] * 2, widths={1: 40, 2: 20, 3: 22},
+        axes=dict(x="Industry", y="GDP ($ million)"),
+    )
+
+
+ADJUST_DATASETS = [("hdb_towns", adjust_hdb_towns), ("gdp_industry", adjust_gdp_industry)]
+
 # Each group: its datasets, the folder its files go in, the page whose sample list is updated,
 # and where the files are hosted.
 GROUPS = [
@@ -535,6 +627,9 @@ GROUPS = [
          page=os.path.join("combo", "index.html"), cdn="https://cdn.zhengjia.dev/graphite/combo/samples/"),
     dict(name="Graphite Histogram", datasets=HISTOGRAM_DATASETS, folder=os.path.join("histogram", "samples"),
          page=os.path.join("histogram", "index.html"), cdn="https://cdn.zhengjia.dev/graphite/histogram/samples/"),
+    dict(name="Graphite Bar Chart Adjust", datasets=ADJUST_DATASETS, folder=os.path.join("barchart_adjust", "samples"),
+         page=os.path.join("barchart_adjust", "index.html"),
+         cdn="https://cdn.zhengjia.dev/graphite/barchart_adjust/samples/"),
 ]
 
 

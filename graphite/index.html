@@ -230,6 +230,7 @@
   html[data-theme="light"] .hint,
   html[data-theme="light"] #error,
   html[data-theme="light"] .link-btn { text-shadow: none; }
+  html[data-theme="light"] .input { color: #1d1d1f; } /* typed text; dark mode uses white */
   html[data-theme="light"] .input::placeholder { color: #777; }
   html[data-theme="light"] .toggle button.active { color: #fff; } /* white on the grey highlight */
   html[data-theme="light"] .input:not(:focus) {
@@ -1070,7 +1071,7 @@ May 3	19	82"></textarea>
     $("frame").srcdoc = "";
     $("viewer").classList.remove("show");
     $("setup").style.display = "";
-    if (location.search) history.replaceState(null, "", location.pathname);
+    if (location.search || location.hash) history.replaceState(null, "", location.pathname);
   });
 
   // Open the editor pre-filled with the shared graph, as pasted data the viewer can change.
@@ -1199,9 +1200,11 @@ May 3	19	82"></textarea>
   })();
 
   // #data=<base64url CSV> (made by tools/csv_to_link.py): decode to CSV text, then draw it as pasted data
+  // no title or axis titles (see buildGraphHtml); the line chart's search bar says "Search"
   var linkData = new URLSearchParams(location.hash.slice(1)).get("data");
   if (linkData) {
     try {
+      if ($("searchbar")) $("searchbar").value = "Search";
       var bin = atob(linkData.replace(/-/g, "+").replace(/_/g, "/"));
       $("paste").value = new TextDecoder().decode(Uint8Array.from(bin, function (c) { return c.charCodeAt(0); }));
       document.querySelector('#toggle [data-mode="paste"]').click();
@@ -1261,11 +1264,11 @@ May 3	19	82"></textarea>
     // SAMPLES:BEGIN
     { file: "utilities", v: "caf85ff8", title: "Household electricity & piped gas tariffs", summary: "Monthly · Jan 2012 – Jun 2026 · SingStat (SP Group, City Energy)" },
     { file: "water", v: "217a91a0", title: "Household water prices", summary: "Yearly · 1996 – 2026 · SingStat (PUB)" },
-    { file: "fuel", v: "95713b6f", title: "Average pump prices", summary: "Monthly · Jan 2015 – Aug 2026 · SingStat" },
-    { file: "coe", v: "e44509fe", title: "COE premiums by category", summary: "Twice monthly · Jan 2010 – Oct 2026 · LTA" },
+    { file: "fuel", v: "98a5079b", title: "Average pump prices", summary: "Monthly · Jan 2015 – Oct 2026 · SingStat" },
+    { file: "coe", v: "783ef101", title: "COE premiums by category", summary: "Twice monthly · Jan 2010 – Nov 2026 · LTA" },
     { file: "ridership", v: "945f55a9", title: "Average daily public transport ridership", summary: "Yearly · 1995 – 2024 · LTA" },
-    { file: "hawker", v: "b210b7c1", title: "Average hawker food prices", summary: "Monthly · Jan 2015 – Aug 2026 · SingStat" },
-    { file: "hdb", v: "6b86d2c6", title: "HDB resale price index", summary: "Quarterly · 1990 Q1 – 2026 Q2 · HDB" }
+    { file: "hawker", v: "421e8d79", title: "Average hawker food prices", summary: "Monthly · Jan 2015 – Oct 2026 · SingStat" },
+    { file: "hdb", v: "361b4d0d", title: "HDB resale price index", summary: "Quarterly · 1990 Q1 – 2026 Q3 · HDB" }
     // SAMPLES:END
   ];
   var sampleBooks = {};

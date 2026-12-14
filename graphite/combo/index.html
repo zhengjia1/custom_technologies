@@ -231,6 +231,7 @@
   html[data-theme="light"] .hint,
   html[data-theme="light"] #error,
   html[data-theme="light"] .link-btn { text-shadow: none; }
+  html[data-theme="light"] .input { color: #1d1d1f; } /* typed text; dark mode uses white */
   html[data-theme="light"] .input::placeholder { color: #777; }
   html[data-theme="light"] .toggle button.active { color: #fff; } /* white on the grey highlight */
   html[data-theme="light"] .input:not(:focus) {
@@ -726,7 +727,7 @@
       "line_curve": "curveNatural",
       "x.title": titles.x,
       "y.title": titles.y,
-      "y2.title": titles.y2 || ds.columns[n - 1],
+      "y2.title": /[#&]data=/.test(location.hash) ? "" : titles.y2 || ds.columns[n - 1],
       "y.gridlines_visible": false,
       "y.linear_max": null,
       "y.show_scale_settings": false,
@@ -1089,7 +1090,7 @@
     $("frame").srcdoc = "";
     $("viewer").classList.remove("show");
     $("setup").style.display = "";
-    if (location.search) history.replaceState(null, "", location.pathname);
+    if (location.search || location.hash) history.replaceState(null, "", location.pathname);
   });
 
   // Open the editor pre-filled with the shared graph, as pasted data the viewer can change.
@@ -1214,9 +1215,11 @@
   })();
 
   // #data=<base64url CSV> (made by tools/csv_to_link.py): decode to CSV text, then draw it as pasted data
+  // no title or axis titles (see buildGraphHtml); the line chart's search bar says "Search"
   var linkData = new URLSearchParams(location.hash.slice(1)).get("data");
   if (linkData) {
     try {
+      if ($("searchbar")) $("searchbar").value = "Search";
       var bin = atob(linkData.replace(/-/g, "+").replace(/_/g, "/"));
       $("paste").value = new TextDecoder().decode(Uint8Array.from(bin, function (c) { return c.charCodeAt(0); }));
       document.querySelector('#toggle [data-mode="paste"]').click();
@@ -1278,10 +1281,10 @@
     // SAMPLES:BEGIN
     { file: "hdb", v: "42d3ae93", title: "HDB resale volume & prices", summary: "Quarterly · 2007 Q1 – 2026 Q1 · HDB", axes: { x: "Quarter", y: "Resale applications registered", y2: "Resale price index (1Q2009 = 100)" } },
     { file: "births", v: "58880a68", title: "Births & fertility rate", summary: "Yearly · 1960 – 2025 · SingStat", axes: { x: "Year", y: "Live-births", y2: "Births per woman" } },
-    { file: "tourism", v: "9a4002c0", title: "Visitor arrivals & hotel occupancy", summary: "Monthly · Jan 2019 – Aug 2026 · SingStat (STB)", axes: { x: "Month", y: "Visitor arrivals", y2: "Hotel occupancy (%)" } },
+    { file: "tourism", v: "e21658dc", title: "Visitor arrivals & hotel occupancy", summary: "Monthly · Jan 2019 – Sep 2026 · SingStat (STB)", axes: { x: "Month", y: "Visitor arrivals", y2: "Hotel occupancy (%)" } },
     { file: "changi", v: "2c410b3e", title: "Changi passengers & air cargo", summary: "Yearly · 1989 – 2025 · SingStat (CAAS)", axes: { x: "Year", y: "Passengers", y2: "Air cargo (tonnes)" } },
     { file: "electricity", v: "37ca4f96", title: "Electricity generated & tariff", summary: "Monthly · Jan 2019 – Jun 2026 · SingStat (EMA, SP Group)", axes: { x: "Month", y: "Electricity generated (GWh)", y2: "Household tariff (¢/kWh)" } },
-    { file: "coe", v: "84fd890e", title: "COE Cat A quota, bids & premium", summary: "Twice monthly · Jan 2024 – Oct 2026 · LTA", axes: { x: "Bidding exercise", y: "Number of COEs", y2: "Premium ($)" } }
+    { file: "coe", v: "fef960c6", title: "COE Cat A quota, bids & premium", summary: "Twice monthly · Jan 2024 – Nov 2026 · LTA", axes: { x: "Bidding exercise", y: "Number of COEs", y2: "Premium ($)" } }
     // SAMPLES:END
   ];
   var sampleBooks = {};
