@@ -52,7 +52,8 @@ tools/update_samples.py    Downloads official data and rebuilds all sample files
 update_samples.bat         Double-click wrapper for the above (installs openpyxl if missing)
 tools/upload_pages.py      Uploads the six index.html pages to B2 (key in B2_API_KEY)
 upload_pages.bat           Double-click wrapper for the above
-tools/csv_to_link.py       csv_to_link(path, page): CSV file -> #data= link (chart drawn from the link)
+tools/csv_to_link.py       csv_to_link(path, page, gzip=True): CSV file -> #gzip= link (or #data= with
+                           gzip=False); the chart is drawn from the link, nothing uploaded
 test.xlsx                  Ad-hoc test spreadsheet
 ```
 
@@ -81,6 +82,8 @@ validation, cloud save, sandboxing…) must be applied to **all six files** by h
    The toolbar's **Save ▾** menu offers **Cloud** (share link), **SVG** (image) and **HTML** (that
    standalone page, interactive). Shared graphs hide Cloud.
 5. **Share links**: `?id=<uuid>` loads a cloud-saved graph; `?id=sample` shows a built-in sample.
+   **Data links**: `#data=<base64url CSV>` or `#gzip=<base64url gzipped CSV>` (unzipped with the browser's
+   `DecompressionStream`). The CSV goes into the paste box and Submit is pressed.
    Shared graphs open with **Save** (SVG / HTML) / **Create your own copy** instead of Save / New.
 6. **SVG export** (`svgExporter`, injected into the chart page via `toString()`): the parent posts
    `{graphiteSvg}` to the sandboxed frame (re-sending every 500 ms until `{graphiteSvgAck}`, since

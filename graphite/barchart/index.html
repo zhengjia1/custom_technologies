@@ -1118,15 +1118,21 @@ United States	336997632	336997632"></textarea>
   })();
 
   // #data=<base64url CSV> (made by tools/csv_to_link.py): decode to CSV text, then draw it as pasted data
+  // #gzip=<base64url gzipped CSV>: the same, unzipped first
   // no title or axis titles (see buildGraphHtml); the line chart's search bar says "Search"
-  var linkData = new URLSearchParams(location.hash.slice(1)).get("data");
+  var linkParams = new URLSearchParams(location.hash.slice(1));
+  var linkData = linkParams.get("data") || linkParams.get("gzip");
   if (linkData) {
     try {
       if ($("searchbar")) $("searchbar").value = "Search";
       var bin = atob(linkData.replace(/-/g, "+").replace(/_/g, "/"));
-      $("paste").value = new TextDecoder().decode(Uint8Array.from(bin, function (c) { return c.charCodeAt(0); }));
-      document.querySelector('#toggle [data-mode="paste"]').click();
-      $("go").click();
+      var linkStream = new Blob([Uint8Array.from(bin, function (c) { return c.charCodeAt(0); })]).stream();
+      if (linkParams.get("gzip")) linkStream = linkStream.pipeThrough(new DecompressionStream("gzip"));
+      new Response(linkStream).text().then(function (text) {
+        $("paste").value = text;
+        document.querySelector('#toggle [data-mode="paste"]').click();
+        $("go").click();
+      }, function () { showError("The data in that link is damaged."); });
     } catch (e) {
       showError("The data in that link is damaged.");
     }
