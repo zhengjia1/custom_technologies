@@ -28,9 +28,23 @@ toolbar; `[data-theme-toggle]`) switches to light. The choice is saved in `local
 paint (`<html data-theme="dark|light">`); light mode is a block of `html[data-theme="light"]` CSS
 overrides. Charts get theme colours from `chartTheme()` (Flourish dotted-key settings: layout
 background/font, axis lines/gridlines/ticks/titles, popups, Results' quartile lines), merged into
-the settings in `buildGraphHtml`, plus the chart page's body background. Switching theme while a
-chart is open rebuilds it; Save > SVG/HTML use the current theme (the SVG's background is the chart
-page's body colour).
+the settings in `buildGraphHtml`, plus the chart page's body background. Save > SVG/HTML use the
+current theme (the SVG's background is the chart page's body colour).
+
+**Theme switch animation.** The new theme grows in a circle from the clicked ☀/☾ button (View
+Transitions API: `document.startViewTransition`, `@keyframes theme-reveal` clipping
+`::view-transition-new(root)`, centre/radius in `--x` `--y` `--r` set by the toggle, 0.6 s).
+Without the API, or with reduced motion, colours fade for 0.5 s instead (`html.theme-fade`).
+- Everything that reads `theme()` (setting `data-theme`, `syncThemeButtons`, `chartTheme`, the
+  `graphHtml` rebuild) must run **inside** `apply()`: the transition calls it a moment later, so
+  code after `startViewTransition` still sees the old theme (that bug once left charts dark).
+- An open chart is **recoloured in place, not rebuilt** (a rebuild blanks it and replays the entrance
+  animation): the parent posts `{graphiteTheme: chartTheme(), instant}` to the frame; `themeReceiver`
+  (injected via `toString()`) merges the settings into `template.state`, sets the body background,
+  calls `template.update()` and replies `{graphiteThemeDone}`. With the reveal, `apply()` waits for
+  that reply (max 0.3 s) so the circle uncovers the already-recoloured chart; without it, the chart
+  fades (temporary colour transitions in the frame). Bar Chart Adjust's switches listen for the same
+  message and swap their own colours. `graphHtml` is still rebuilt (not shown) for Save > HTML.
 
 ## Files
 
@@ -85,6 +99,8 @@ validation, cloud save, sandboxing…) must be applied to **all six files** by h
    **Data links**: `#data=<base64url CSV>` or `#gzip=<base64url gzipped CSV>` (unzipped with the browser's
    `DecompressionStream`). The CSV goes into the paste box and Submit is pressed.
    Shared graphs open with **Save** (SVG / HTML) / **Create your own copy** instead of Save / New.
+   While a graph is open the browser tab shows its title (`document.title`; the page name when
+   untitled); New / Create your own copy put the page name (`pageTitle`) back.
 6. **SVG export** (`svgExporter`, injected into the chart page via `toString()`): the parent posts
    `{graphiteSvg}` to the sandboxed frame (re-sending every 500 ms until `{graphiteSvgAck}`, since
    the chart page may still be loading). The chart page waits until the drawing stops changing
@@ -167,7 +183,9 @@ the Flourish exports were identical apart from a hidden credit string.
   Wait or re-take before concluding something is broken.
 - **The Claude browser pane runs no animation frames while it isn't being drawn** (0 rAF/s), so
   charts freeze at their start state (opacity 0) and SVG exports come out blank *in testing only*.
-  Keep the pane drawing (take screenshots while exporting) before trusting an export test.
+  Keep the pane drawing (take screenshots while exporting) before trusting an export test. The
+  theme fade/reveal also stalls there (a grey half-faded chart); to see the reveal mid-way, add
+  `::view-transition-new(root){animation-duration:6s !important}` in the test page.
 - **Flourish label types:** with `"auto"`, labels like "May 1" were read as years (2001…). Graphite
   only lets plain 4-digit years be `auto`; everything else is `string`.
 - **Real time axis (Graphite + Combo only).** A label is a date if it's a real Excel date cell (any
@@ -191,8 +209,10 @@ the Flourish exports were identical apart from a hidden credit string.
   `graphite/shared/<uuid>.json` → share link `?id=<uuid>`.
 - Loading: `GET …/graphite/load?id=<uuid>` (Worker proxies `cdn.zhengjia.dev`, adds CORS).
 - Saved JSON: `{ v: 1, kind, title, …, columns, data, labelType }`. `kind` is absent for Graphite
-  (line), `"combo"`, `"histogram"` or `"results"` for the others; each page refuses the other kinds
-  with a message.
+  (line), `"combo"`, `"histogram"`, `"results"`, `"barchart"` or `"barchart_adjust"` for the others.
+  A link opened on the wrong page **redirects** to the right one (`fromSaved`: `location.replace`
+  to the sibling folder, keeping `?id=` and the hash; works with or without the trailing slash).
+  An unknown `kind` shows an error. A new chart type must be added to the `page` map in all six.
 - Worker config: vars `B2_BUCKET`, `B2_ENDPOINT`, `B2_REGION`, `PUBLIC_BASE`, `ALLOWED_ORIGINS`;
   secrets `B2_KEY_ID`, `B2_APP_KEY`, `TURNSTILE_SECRET`. The public Turnstile site key is in each page
   (`TURNSTILE_SITEKEY`) and must list the domain the pages are served from.

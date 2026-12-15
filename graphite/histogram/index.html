@@ -250,6 +250,15 @@
   html[data-theme="light"] .dialog .close { color: #1d1d1f; }
   html[data-theme="light"] .samples-list .sample, html[data-theme="light"] .sample-dl { background: #f6f6f6; color: #1d1d1f; border-color: #ddd; }
   html[data-theme="light"] #viewer, html[data-theme="light"] #frame { background: #fff; }
+  /* theme switch: colours fade instead of snapping (class added for a moment by the toggle) */
+  html.theme-fade *, html.theme-fade *::before, html.theme-fade *::after {
+    transition: background-color .5s, color .5s, border-color .5s, box-shadow .5s, fill .5s !important;
+  }
+  /* theme switch: the new theme grows in a circle from the sun/moon button (--x, --y, --r set by
+     the toggle); browsers without View Transitions get the fade above */
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+  ::view-transition-new(root) { animation: theme-reveal .6s cubic-bezier(.4, 0, .2, 1); }
+  @keyframes theme-reveal { from { clip-path: circle(0 at var(--x) var(--y)); } to { clip-path: circle(var(--r) at var(--x) var(--y)); } }
 
   @media (max-width: 480px) {
     .greetings { font-size: 19px; }
@@ -730,6 +739,7 @@
       "window.template.draw();\n" +
       // answers the parent page's "Save > SVG" (see svgExporter)
       "(" + svgExporter.toString() + ")();\n" +
+      "(" + themeReceiver.toString() + ")();\n" +
       "</" + S + ">\n</" + "body>\n</" + "html>\n";
   }
 
@@ -757,8 +767,10 @@
   });
 
   // shared = opened from someone's ?id= link: offer Download / Create your own copy
+  var pageTitle = document.title; // the browser tab shows the graph's title while one is open
   function showGraph(title, titles, ds, fileTitle, shared) {
     current = { title: title, titles: titles, ds: ds };
+    document.title = title || pageTitle;
     cloudId = null;
     graphTitle = fileTitle || "graph";
     graphHtml = buildGraphHtml(title, titles, ds);
@@ -785,17 +797,52 @@
   [].forEach.call(document.querySelectorAll("[data-theme-toggle]"), function (b) {
     b.addEventListener("click", function () {
       var next = theme() === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", next);
-      try { localStorage.setItem("graphite-theme", next); } catch (e) {}
-      syncThemeButtons();
-      // redraw the chart on screen in the new colours (Save > HTML / SVG follow it too)
-      if ($("viewer").classList.contains("show") && current) {
-        graphHtml = buildGraphHtml(current.title, current.titles !== undefined ? current.titles : current.searchTitle, current.ds);
-        $("frame").srcdoc = graphHtml;
+      // circle reveal from this button (see the CSS) where the browser can, else a colour fade
+      var reveal = document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var root = document.documentElement, box = b.getBoundingClientRect();
+      var x = box.left + box.width / 2, y = box.top + box.height / 2;
+      root.style.setProperty("--x", x + "px");
+      root.style.setProperty("--y", y + "px");
+      root.style.setProperty("--r", Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + "px");
+      function apply() { // the wipe calls this a moment later, so everything that reads theme() goes here
+        root.setAttribute("data-theme", next);
+        syncThemeButtons();
+        // recolour the chart on screen in place, no redraw (Save > HTML / SVG use the rebuilt page)
+        if ($("viewer").classList.contains("show") && current) {
+          graphHtml = buildGraphHtml(current.title, current.titles !== undefined ? current.titles : current.searchTitle, current.ds);
+          $("frame").contentWindow.postMessage({ graphiteTheme: chartTheme(), instant: reveal }, "*");
+          // with the reveal, wait (up to 0.3 s) for the chart to recolour so the reveal shows it new
+          if (reveal) return new Promise(function (done) {
+            addEventListener("message", function f(e) { if (e.data && e.data.graphiteThemeDone) { removeEventListener("message", f); done(); } });
+            setTimeout(done, 300);
+          });
+        }
       }
+      if (reveal) document.startViewTransition(apply);
+      else { root.classList.add("theme-fade"); apply(); setTimeout(function () { root.classList.remove("theme-fade"); }, 600); }
+      try { localStorage.setItem("graphite-theme", next); } catch (e) {}
     });
   });
   syncThemeButtons();
+
+  // Runs inside the chart page: on {graphiteTheme} from the parent, sets the new colours and
+  // updates the chart in place, with colour transitions on for a moment so it fades.
+  function themeReceiver() {
+    window.addEventListener("message", function (e) {
+      var th = e.source === window.parent && e.data && e.data.graphiteTheme;
+      if (!th) return;
+      var fade = document.createElement("style"); // fade the colours, unless the parent reveals instead
+      fade.textContent = "*, *::before, *::after { transition: background-color .5s, color .5s, border-color .5s, fill .5s, stroke .5s !important; }";
+      if (!e.data.instant) document.head.appendChild(fade);
+      document.body.style.background = th._bg;
+      var s = {};
+      for (var k in th) if (k !== "_bg") s[k] = th[k];
+      _Flourish_unflattenInto(window.template.state, s);
+      window.template.update();
+      setTimeout(function () { window.parent.postMessage({ graphiteThemeDone: true }, "*"); }, 0);
+      setTimeout(function () { fade.remove(); }, 700);
+    });
+  }
 
   // Chart colours for the current theme, as Flourish settings (dotted keys, see AGENTS.md).
   function chartTheme() {
@@ -1026,6 +1073,7 @@
     $("viewer").classList.remove("show");
     $("setup").style.display = "";
     if (location.search || location.hash) history.replaceState(null, "", location.pathname);
+    document.title = pageTitle;
   });
 
   // Open the editor pre-filled with the shared graph, as pasted data the viewer can change.
@@ -1192,7 +1240,14 @@
   // The chart renders titles as HTML, so angle brackets are dropped too.
   function fromSaved(s) {
     var str = function (v) { return v == null ? "" : String(v).replace(/[<>]/g, ""); };
-    if (s && s.kind !== "histogram") throw new Error("That link is for a different kind of graph. Open it in Graphite" + (s.kind === "combo" ? " Combo." : "."));
+    // a link for another kind of graph: open it on that graph's page instead (same ?id= / #data=)
+    var kind = s && (s.kind || "line");
+    if (s && kind !== "histogram") {
+      var page = { line: "", combo: "combo/", histogram: "histogram/", results: "results/", barchart: "barchart/", barchart_adjust: "barchart_adjust/" }[kind];
+      if (page == null) throw new Error("That link is for a kind of graph this page doesn't know.");
+      location.replace(location.pathname.replace(/\/?(index\.html)?$/, "").replace(/[^\/]*$/, "") + page + location.search + location.hash);
+      throw new Error("Opening it in the right graph…");
+    }
     if (!s || !Array.isArray(s.columns) || !Array.isArray(s.data)) throw new Error("That shared graph is damaged.");
     var columns = s.columns.map(str);
     var data = s.data.filter(function (d) { return d && Array.isArray(d.value); }).map(function (d) {
