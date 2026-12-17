@@ -711,10 +711,12 @@
     var quarts = quartiles(ds, pct);
     var settings = {
       "chart_type": "column_grouped_line",
+      "labels": true, // the number above each bar
+      "labels_column_align": "above",
       "secondary_series": 1,
       "data_trans_duration": 1500,
       "layout.title": title,
-      "line_curve": "curveNatural",
+      "line_curve": "curveMonotoneX", // smooth without overshooting the data (curveNatural went off the top)
       "x.title": titles.x,
       "y.title": titles.y,
       "y2.title": /[#&](data|gzip)=/.test(location.hash) ? "" : "Percentile",

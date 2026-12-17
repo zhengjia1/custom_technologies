@@ -3,7 +3,7 @@ import gzip as gz
 
 
 def csv_to_link(path, page="", gzip=True):
-    """page: "" (line), "combo/", "histogram/", "results/", "barchart/" or "barchart_adjust/".
+    """page: "" (line), "combo/", "histogram/", "results/", "multiresults/", "barchart/" or "barchart_adjust/".
     gzip=True gives a shorter #gzip= link; gzip=False a plain #data= link."""
     with open(path, "rb") as f:
         data = gz.compress(f.read(), mtime=0) if gzip else f.read()

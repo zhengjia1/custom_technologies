@@ -8,7 +8,7 @@ Graphite turns a spreadsheet into an interactive chart, entirely in the browser.
 old Flask backend: there is no server for rendering, and the user's data never leaves their device
 unless they choose **Save to Cloud**.
 
-Six pages, each a single self-contained `index.html` (no build step, no framework):
+Seven pages, each a single self-contained `index.html` (no build step, no framework):
 
 | Page | Folder | Chart | Live at |
 |---|---|---|---|
@@ -16,6 +16,7 @@ Six pages, each a single self-contained `index.html` (no build step, no framewor
 | Graphite Combo | `combo/index.html` | Bars (left axis) + one line (right axis) | under `zhengjia.dev/graphite/…` |
 | Graphite Histogram | `histogram/index.html` | Bars per bin, value labels | under `zhengjia.dev/graphite/…` |
 | Graphite Results | `results/index.html` | Students per score group (bars) + calculated percentile (line, 0–100%) | under `zhengjia.dev/graphite/…` |
+| Graphite Multi Results | `multiresults/index.html` | Results for several series: grouped bars (% of each series' total) + one percentile line per series, with per-series quartile markers | under `zhengjia.dev/graphite/…` |
 | Graphite Bar Chart | `barchart/index.html` | Horizontal grouped bars, one bar per number column | under `zhengjia.dev/graphite/…` |
 | Graphite Bar Chart Adjust | `barchart_adjust/index.html` | Horizontal bars, largest first; "Adjust for:" switches swap in other columns | under `zhengjia.dev/graphite/…` |
 
@@ -24,7 +25,7 @@ Adobe Clean font, dark inputs with a gradient border that glows only on focus.
 
 **Dark mode is the default.** A round ☀/☾ button (top-right of the start screen, end of the chart
 toolbar; `[data-theme-toggle]`) switches to light. The choice is saved in `localStorage`
-(`graphite-theme`, shared by all six pages) and applied by a small `<head>` script before first
+(`graphite-theme`, shared by all seven pages) and applied by a small `<head>` script before first
 paint (`<html data-theme="dark|light">`); light mode is a block of `html[data-theme="light"]` CSS
 overrides. Charts get theme colours from `chartTheme()` (Flourish dotted-key settings: layout
 background/font, axis lines/gridlines/ticks/titles, popups, Results' quartile lines), merged into
@@ -57,6 +58,7 @@ combo/test.csv             Example data for the combo chart (also the built-in ?
 histogram/index.html       Graphite Histogram
 histogram/samples/*.xlsx   Histogram sample datasets
 results/index.html         Graphite Results
+multiresults/index.html    Graphite Multi Results
 results/data.xlsx          Example exam-results data (also the built-in ?id=sample)
 barchart/index.html        Graphite Bar Chart
 barchart_adjust/index.html Graphite Bar Chart Adjust
@@ -64,16 +66,16 @@ barchart_adjust/samples/   Bar Chart Adjust sample datasets
 samples/*.xlsx             Graphite (line chart) sample datasets
 tools/update_samples.py    Downloads official data and rebuilds all sample files + the pages' sample lists
 update_samples.bat         Double-click wrapper for the above (installs openpyxl if missing)
-tools/upload_pages.py      Uploads the six index.html pages to B2 (key in B2_API_KEY)
+tools/upload_pages.py      Uploads the seven index.html pages to B2 (key in B2_API_KEY)
 upload_pages.bat           Double-click wrapper for the above
 tools/csv_to_link.py       csv_to_link(path, page, gzip=True): CSV file -> #gzip= link (or #data= with
                            gzip=False); the chart is drawn from the link, nothing uploaded
 test.xlsx                  Ad-hoc test spreadsheet
 ```
 
-**The six pages are near-copies with no shared code.** Combo was generated from the Graphite page,
-Histogram and Results from Combo, Bar Chart and Bar Chart Adjust from Histogram, and all have since diverged. A fix to shared behaviour (parsing,
-validation, cloud save, sandboxing…) must be applied to **all six files** by hand.
+**The seven pages are near-copies with no shared code.** Combo was generated from the Graphite page,
+Histogram and Results from Combo, Multi Results from Results, Bar Chart and Bar Chart Adjust from Histogram, and all have since diverged. A fix to shared behaviour (parsing,
+validation, cloud save, sandboxing…) must be applied to **all seven files** by hand.
 
 ## How a page works
 
@@ -158,6 +160,39 @@ the Flourish exports were identical apart from a hidden credit string.
   from the full data; their lines move to the merged bar containing them, and quartiles on the same
   bar share one line. When merged, `layout.subtitle` says "Some groups have been merged to fit this
   narrow screen. Best viewed on desktop." Re-fits on resize (`template.update()`). Desktop is unchanged.
+- **Value labels** on every bar chart: `labels: true` with `labels_column_align: "above"` (Histogram,
+  Combo, Results; Combo/Results' line points get labels too) or `labels_bar_align: "out"` (Bar Chart,
+  Bar Chart Adjust). Bar Chart also needs `labels_bar_autohide: false`, or the template hides every
+  label on grouped bars. Labels outside a bar use the chart's font colour, so they follow the theme.
+  On very thin bars (many categories × series) the template still drops labels that would overlap.
+- **Multi Results** (`kind: "multiresults"`): first column = group (sorted as on Results), then one
+  count column per series (one series is allowed and gives Results' quartiles). Bars are always
+  **% of each series' total** (1 dp; totals can differ a lot, so shapes are compared, not sizes);
+  each series gets its own percentile line and 1Q / median / 3Q from the same `quartiles()` rule.
+  - The template picks the lines by **name** (the first `secondary_series` column names), so a
+    series' line is named `"<series> percentile"` (popups say so). Same name for both = everything
+    drawn as lines. Colours come from Bar Chart's palette, set by index and by name
+    (`color.categorical_custom_palette`); the chart page hides the legend's "… percentile" entries.
+  - **Legend click = show only that series** (bars, line, markers); click it again for all, another
+    series to switch. `legend_filter_mode: "filter-in"` (for the greyed legend), but the page catches
+    the click first (capture listener) and sets `state.series_filter` to `[name, name + " percentile"]`:
+    the template's own handler would keep only the bars. `series_filter` = names shown, `[]` = all.
+  - No numbers on the line dots: `labels_to_display: "custom"` with one `series: value` line per bar
+    value (zeros left out, so a long empty tail isn't a row of "0%"), rebuilt with the data.
+    (Grouped columns also need `labels_bar_autohide: false`.)
+  - Quartile markers are **not** a Flourish feature: `multiChart` (injected) draws them in its own
+    `<svg class="graphite-quartiles">` over the chart, a ring on the series' dot
+    (`path.data-point-secondary`, matched via its d3 `__data__`) and a label ("1Q", "Med", "3Q"; plus
+    the exact group when groups are merged) as white text on a pill in the series' colour (plain
+    coloured text vanished over that series' own bars). Labels avoid the lines (sampled
+    paths), dots, bar numbers and each other; redrawn every 120 ms only when something moved, so
+    they follow the entrance animation, resizes and theme changes. Save > SVG picks the layer up
+    like any other on-screen `<svg>`.
+  - Narrow screens: `fitGroups` as on Results, with room for `10 + 6 × series` px per group. The
+    fit is re-checked every 120 ms too, not only on resize: a frame loaded in the background can
+    report a width of 0 at first (groups merged as for a tiny screen, seen live) with no resize after.
+- Combo/Results lines use `line_curve: "curveMonotoneX"`: `curveNatural` overshoots between distant
+  points (e.g. after skipped blank rows) and went off the top of the chart.
 - **Set nested chart settings as dotted keys, not objects** (`"number_format_secondary.suffix": "%"`).
   The template builds some formatters once at load around the original object; replacing the
   object (`"number_format_secondary": { suffix: "%" }`) is silently ignored by the axis.
@@ -209,10 +244,11 @@ the Flourish exports were identical apart from a hidden credit string.
   `graphite/shared/<uuid>.json` → share link `?id=<uuid>`.
 - Loading: `GET …/graphite/load?id=<uuid>` (Worker proxies `cdn.zhengjia.dev`, adds CORS).
 - Saved JSON: `{ v: 1, kind, title, …, columns, data, labelType }`. `kind` is absent for Graphite
-  (line), `"combo"`, `"histogram"`, `"results"`, `"barchart"` or `"barchart_adjust"` for the others.
+  (line), `"combo"`, `"histogram"`, `"results"`, `"multiresults"`, `"barchart"` or `"barchart_adjust"` for the others.
   A link opened on the wrong page **redirects** to the right one (`fromSaved`: `location.replace`
   to the sibling folder, keeping `?id=` and the hash; works with or without the trailing slash).
-  An unknown `kind` shows an error. A new chart type must be added to the `page` map in all six.
+  An unknown `kind` shows an error. A new chart type must be added to the `page` map in all seven. (Results' map does not list
+  `multiresults` yet, so a Multi Results `?id=` link opened on Results shows the unknown-kind error.)
 - Worker config: vars `B2_BUCKET`, `B2_ENDPOINT`, `B2_REGION`, `PUBLIC_BASE`, `ALLOWED_ORIGINS`;
   secrets `B2_KEY_ID`, `B2_APP_KEY`, `TURNSTILE_SECRET`. The public Turnstile site key is in each page
   (`TURNSTILE_SITEKEY`) and must list the domain the pages are served from.
@@ -253,12 +289,12 @@ Data-source quirks the script already handles:
 
 ## Deploying
 
-The six pages are uploaded with `upload_pages.bat` (`tools/upload_pages.py`): it replaces
+The seven pages are uploaded with `upload_pages.bat` (`tools/upload_pages.py`): it replaces
 `graphite/…/index.html` in the B2 bucket, skipping pages that are already identical, and needs the
 application key in the `B2_API_KEY` environment variable. Only the user runs it; agents don't.
 Everything else is uploaded by hand:
 
-- Pages → `upload_pages.bat` (above). Results needs no extra CDN files and has no samples.
+- Pages → `upload_pages.bat` (above). Results and Multi Results need no extra CDN files and have no samples.
 - Sample files → `cdn.zhengjia.dev/graphite/samples/`, `/graphite/combo/samples/`,
   `/graphite/histogram/samples/`, `/graphite/barchart_adjust/samples/`. Upload the files **before** the page whose `v=` tags point at them.
 - Chart files → `cdn.zhengjia.dev/graphite/combo/` (from `combo/static/`; `embedded.js` there is unused).

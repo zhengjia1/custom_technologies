@@ -640,7 +640,9 @@ United States	336997632	336997632"></textarea>
       "color.categorical_palette": ["#135ae1", "#f54e8b", "#2197ff", "#f2b90f", "#9852d9", "#058896", "#fa6502", "#09aa64", "#de2c35", "#a7abaf", "#808080"],
       "data_trans_duration": 1500,
       "facet_layout": "single",
-      "labels": false,
+      "labels": true, // the number at the end of each bar
+      "labels_bar_align": "out",
+      "labels_bar_autohide": false, // grouped bars: the template hides every label otherwise
       "layout.title": title,
       // one series: no legend; several: show which bar is which
       "legend_mode": ds.columns.length > 1 ? "auto" : "off",
@@ -1214,7 +1216,7 @@ United States	336997632	336997632"></textarea>
     // a link for another kind of graph: open it on that graph's page instead (same ?id= / #data=)
     var kind = s && (s.kind || "line");
     if (s && kind !== "barchart") {
-      var page = { line: "", combo: "combo/", histogram: "histogram/", results: "results/", barchart: "barchart/", barchart_adjust: "barchart_adjust/" }[kind];
+      var page = { line: "", combo: "combo/", histogram: "histogram/", results: "results/", multiresults: "multiresults/", barchart: "barchart/", barchart_adjust: "barchart_adjust/" }[kind];
       if (page == null) throw new Error("That link is for a kind of graph this page doesn't know.");
       location.replace(location.pathname.replace(/\/?(index\.html)?$/, "").replace(/[^\/]*$/, "") + page + location.search + location.hash);
       throw new Error("Opening it in the right graph…");

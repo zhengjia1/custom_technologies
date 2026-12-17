@@ -651,7 +651,8 @@ United States	336997632	336997632"></textarea>
 
   // ---------- "Adjust for:" switches (runs inside the chart page) ----------
   // cols[0] is shown by default; each further column gets a switch. At most one is on: turning one
-  // on shows that column instead, turning it off goes back to the first.
+  // on shows that column instead, turning it off goes back to the first. Exception: column names
+  // with " + " make the switches combinable (see "Combinable switches" below).
   // The chart has ONE series whose values are swapped (values[row][column]), so the same bars move.
   // Switching series instead (the chart's own series filter) or renaming the series makes it fade in
   // new bars rather than move them. Two steps, each look.ms long: the bars grow/shrink where they
@@ -705,6 +706,51 @@ United States	336997632	336997632"></textarea>
     heading.textContent = "Adjust for:";
     box.appendChild(heading);
     var inputs = [];
+
+    // Combinable switches: if any further column's name has " + " in it ("Usage + 5 min walk"),
+    // each distinct part becomes one switch, and the column shown is the one whose parts are
+    // exactly the switches that are on (no switch on = the first column). A combination with no
+    // column of its own cannot be switched on: the switch flips back.
+    var parts = cols.map(function (n) { return String(n).split(" + ").map(function (s) { return s.trim(); }); });
+    if (cols.slice(1).some(function (n) { return String(n).indexOf(" + ") >= 0; })) {
+      var names = [];
+      parts.slice(1).forEach(function (p) {
+        p.forEach(function (x) { if (names.indexOf(x) < 0) names.push(x); });
+      });
+      var columnFor = function (on) {
+        if (!on.length) return 0;
+        for (var c = 1; c < cols.length; c++) {
+          var p = parts[c];
+          if (p.length === on.length && on.every(function (x) { return p.indexOf(x) >= 0; })) return c;
+        }
+        return -1;
+      };
+      names.forEach(function (name) {
+        var label = document.createElement("label");
+        var input = document.createElement("input");
+        input.type = "checkbox";
+        input.setAttribute("role", "switch");
+        var sw = document.createElement("span");
+        sw.className = "sw";
+        var text = document.createElement("span");
+        text.textContent = name;
+        label.appendChild(input);
+        label.appendChild(sw);
+        label.appendChild(text);
+        box.appendChild(label);
+        inputs.push(input);
+        input.addEventListener("change", function () {
+          var c = columnFor(names.filter(function (n, j) { return inputs[j].checked; }));
+          if (c < 0) { input.checked = !input.checked; return; }
+          show(c);
+        });
+      });
+      var hostC = document.getElementById("fl-layout-controls") || document.body;
+      hostC.insertBefore(box, hostC.firstChild);
+      t.update();
+      return;
+    }
+
     cols.slice(1).forEach(function (name, k) {
       var label = document.createElement("label");
       var input = document.createElement("input");
@@ -771,7 +817,8 @@ United States	336997632	336997632"></textarea>
       "color.categorical_palette": ["#135ae1", "#2197ff", "#9852d9", "#f54e8b", "#fa6502", "#f2b90f", "#058896", "#09aa64", "#de2c35", "#a7abaf", "#808080"],
       "data_trans_duration": 800,
       "facet_layout": "single",
-      "labels": false,
+      "labels": true, // the number at the end of each bar
+      "labels_bar_align": "out",
       "layout.title": title,
       // one bar per category, so no legend; the "Adjust for" switches take its place
       "legend_mode": "off",
@@ -1347,7 +1394,7 @@ United States	336997632	336997632"></textarea>
     // a link for another kind of graph: open it on that graph's page instead (same ?id= / #data=)
     var kind = s && (s.kind || "line");
     if (s && kind !== "barchart_adjust") {
-      var page = { line: "", combo: "combo/", histogram: "histogram/", results: "results/", barchart: "barchart/", barchart_adjust: "barchart_adjust/" }[kind];
+      var page = { line: "", combo: "combo/", histogram: "histogram/", results: "results/", multiresults: "multiresults/", barchart: "barchart/", barchart_adjust: "barchart_adjust/" }[kind];
       if (page == null) throw new Error("That link is for a kind of graph this page doesn't know.");
       location.replace(location.pathname.replace(/\/?(index\.html)?$/, "").replace(/[^\/]*$/, "") + page + location.search + location.hash);
       throw new Error("Opening it in the right graph…");

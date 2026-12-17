@@ -1,0 +1,1554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101010">
+<title>Graphite Multi Results</title>
+<script>
+  // dark is the default; a saved choice (any Graphite page) wins
+  (function () {
+    var t = "dark";
+    try { t = localStorage.getItem("graphite-theme") || "dark"; } catch (e) {}
+    document.documentElement.setAttribute("data-theme", t === "light" ? "light" : "dark");
+  })();
+</script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+<style>
+  /* Look & feel follows zhengjia.dev (cdn.zhengjia.dev/search/styles2.min.css + graphite/index-*.css),
+     but as one responsive layout instead of separate desktop / mobile pages. */
+  @font-face {
+    font-family: "Adobe Clean";
+    src: url("https://cdn.zhengjia.dev/fonts/Adobe-Clean.otf");
+    font-display: swap;
+  }
+  :root {
+    --text: #fffff7;
+    --paper: #faf9f6;
+    --gray: #808080;
+    --ink: #010201;
+    --violet: #402fb5;
+    --pink: #cf30aa;
+    --error: #ff8a80;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    min-height: 100vh;
+    min-height: 100dvh;
+    font-family: "Adobe Clean", system-ui, -apple-system, "Segoe UI", sans-serif;
+    color: var(--text);
+    background-color: #101010;
+    background-size: cover;
+    background-position: center;
+    background-attachment: fixed;
+  }
+  /* darken the photo so white text stays readable on any image */
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: -1;
+    background: linear-gradient(rgba(0,0,0,.35), rgba(0,0,0,.55));
+  }
+  a { color: var(--text); }
+
+  /* ---------- Input screen ---------- */
+  #setup {
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 32px 16px calc(40px + env(safe-area-inset-bottom));
+  }
+  .greetings { text-align: center; margin: 0 0 22px; font-weight: 600; font-size: 22px; text-shadow: 0 1px 6px rgba(0,0,0,.4); }
+  .panel { width: 100%; max-width: 340px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+
+  /* glowing gradient border, after the site's #poda search box */
+  .input {
+    width: 100%; height: 40px; padding: 0 12px;
+    font: inherit; font-size: 17px; text-align: center; color: #fff;
+    border: 2px solid transparent; border-radius: 12px; outline: none;
+    background:
+      linear-gradient(var(--ink), var(--ink)) padding-box,
+      conic-gradient(from 200deg, #1c191c, var(--violet) 8%, #1c191c 20%, #1c191c 50%, var(--pink) 60%, #1c191c 70%) border-box;
+    box-shadow: 0 0 18px -6px var(--violet);
+    transition: box-shadow .4s;
+  }
+  .input::placeholder { color: #c0b9c0; }
+  .input:focus { box-shadow: 0 0 22px -2px var(--pink); }
+
+  /* segmented toggle, after the site's .slider2 */
+  .toggle {
+    position: relative; display: flex; width: 100%; height: 34px; padding: 3px;
+    background: var(--paper); border-radius: 8px;
+  }
+  .toggle::before {
+    content: ""; position: absolute; top: 3px; left: 3px; bottom: 3px; width: calc(50% - 3px);
+    background: var(--gray); border-radius: 5px; transition: transform .3s ease;
+  }
+  .toggle.paste::before { transform: translateX(100%); }
+  .toggle button {
+    position: relative; flex: 1; border: none; background: none; cursor: pointer;
+    font: inherit; font-size: 15px; color: var(--gray); transition: color .3s;
+  }
+  .toggle button.active { color: var(--text); }
+
+  /* upload box, after the site's .file-upload-label */
+  .file-upload-label {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    width: 190px; height: 190px; padding: 12px; text-align: center;
+    background: var(--paper); border-radius: 15px; cursor: pointer;
+    border: 2px dashed transparent; transition: border-color .2s, transform .2s;
+  }
+  .file-upload-label.over { border-color: var(--gray); transform: scale(1.03); }
+  .file-upload-label svg { height: 50px; fill: var(--gray); }
+  .file-upload-label p { color: var(--gray); margin: 6px 0; font-size: 15px; line-height: 1.25; }
+  .file-upload-label .filename { color: #333; font-weight: 600; word-break: break-all; }
+  .browse-button { background: var(--gray); color: var(--paper); padding: 5px 15px; border-radius: 10px; font-size: 15px; }
+  #file { display: none; }
+  /* no drag-and-drop on touch screens */
+  @media (hover: none) { .dnd { display: none; } }
+
+  textarea {
+    width: 100%; min-height: 190px; resize: vertical; padding: 10px 12px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 13px; white-space: pre;
+    color: #333; background: var(--paper); border: none; border-radius: 15px; outline: none;
+  }
+  .hint { font-size: 13px; text-align: center; line-height: 1.35; margin: -4px 0 0; opacity: .85; text-shadow: 0 1px 4px rgba(0,0,0,.5); }
+
+  .submit_btn {
+    height: 36px; min-width: 110px; padding: 0 18px;
+    font: inherit; font-size: 18px; color: #333; background: var(--paper);
+    border: none; border-radius: 8px; cursor: pointer;
+  }
+  #error { color: var(--error); font-size: 15px; text-align: center; min-height: 1.2em; text-shadow: 0 1px 4px rgba(0,0,0,.6); }
+  .footer {
+    position: fixed; left: 0; right: 0; bottom: calc(5px + env(safe-area-inset-bottom));
+    margin: 0; text-align: center; font-size: 13px; opacity: .8;
+  }
+
+  /* ---------- Graph screen ---------- */
+  #viewer {
+    display: none; flex-direction: column;
+    position: fixed; inset: 0;              /* fills the visible viewport on desktop and phones alike */
+    background: #fff;
+  }
+  #viewer.show { display: flex; }
+  .toolbar {
+    display: flex; gap: 8px; align-items: center; justify-content: flex-end;
+    padding: 8px 16px; padding-top: calc(8px + env(safe-area-inset-top));
+    background: #101010; color: var(--text);
+  }
+  .toolbar button {
+    flex: none; height: 32px; padding: 0 14px; border-radius: 8px; cursor: pointer;
+    font: inherit; font-size: 15px; color: var(--text); background: transparent; border: 1px solid var(--gray);
+  }
+  .toolbar button.save { background: var(--paper); color: #333; border-color: var(--paper); }
+  /* Save menu: Cloud / SVG / HTML */
+  .toolbar { position: relative; z-index: 2; }
+  .save-wrap { position: relative; flex: none; }
+  .save-options {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; min-width: 150px;
+    display: flex; flex-direction: column; gap: 2px; padding: 4px;
+    background: #181818; border: 1px solid #333; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+  }
+  .save-options[hidden], .save-options button[hidden] { display: none; }
+  .toolbar .save-options button {
+    width: 100%; height: 34px; padding: 0 10px; text-align: left;
+    background: transparent; color: var(--text); border: none; border-radius: 6px;
+  }
+  .toolbar .save-options button:hover, .toolbar .save-options button:focus-visible { background: #2a2a2a; outline: none; }
+  .save-options small { opacity: .6; margin-left: 6px; font-size: 12px; }
+  .toolbar button:disabled { opacity: .5; cursor: default; }
+  .toolbar .status { flex: 1; min-width: 0; font-size: 14px; opacity: .85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toolbar .status.error { color: var(--error); opacity: 1; }
+  #frame { flex: 1; width: 100%; border: none; background: #fff; padding-bottom: env(safe-area-inset-bottom); }
+
+  /* Turnstile check + share link dialogs */
+  .overlay {
+    position: fixed; inset: 0; z-index: 10; display: none; align-items: center; justify-content: center;
+    padding: 16px; background: rgba(0,0,0,.55);
+  }
+  .overlay.show { display: flex; }
+  .dialog {
+    width: 100%; max-width: 420px; padding: 20px; border-radius: 15px;
+    background: #181818; color: var(--text); text-align: center;
+  }
+  .dialog h3 { margin: 0 0 6px; font-size: 19px; }
+  .dialog p { margin: 0 0 14px; font-size: 14px; opacity: .85; }
+  .dialog .link-row { display: flex; gap: 8px; }
+  .dialog .link-row .input { flex: 1; min-width: 0; height: 36px; font-size: 14px; text-align: left; }
+  /* gradient border + glow only while focused; plain border at rest */
+  .input:not(:focus) {
+    background: linear-gradient(var(--ink), var(--ink)) padding-box, linear-gradient(#333, #333) border-box;
+    box-shadow: none;
+  }
+  .dialog button {
+    height: 36px; padding: 0 14px; border-radius: 8px; cursor: pointer;
+    font: inherit; font-size: 15px; color: #333; background: var(--paper); border: none;
+  }
+  .dialog .close { margin-top: 14px; background: transparent; color: var(--text); border: 1px solid var(--gray); }
+  #ts-box { display: flex; justify-content: center; min-height: 65px; }
+
+
+
+  /* ---------- Theme toggle + light mode (dark is the default) ---------- */
+  .theme-btn {
+    position: fixed; top: calc(12px + env(safe-area-inset-top)); right: 12px; z-index: 5;
+    width: 36px; height: 36px; padding: 0; border-radius: 50%; cursor: pointer;
+    font: inherit; font-size: 18px; line-height: 1;
+    color: #fff; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.25);
+  }
+  .toolbar .theme-btn { position: static; flex: none; width: 32px; height: 32px; padding: 0; border-radius: 50%; font-size: 16px; }
+  #viewer { background: #15171c; }
+  #frame { background: #15171c; }
+
+  html[data-theme="light"] { --text: #1d1d1f; --ink: #ffffff; --error: #c62828; }
+  html[data-theme="light"] body { background-color: #f4f3ef; }
+  html[data-theme="light"] body::before { background: linear-gradient(rgba(255,255,255,.55), rgba(255,255,255,.72)); }
+  html[data-theme="light"] .greetings,
+  html[data-theme="light"] .hint,
+  html[data-theme="light"] #error,
+  html[data-theme="light"] .link-btn { text-shadow: none; }
+  html[data-theme="light"] .input { color: #1d1d1f; } /* typed text; dark mode uses white */
+  html[data-theme="light"] .input::placeholder { color: #777; }
+  html[data-theme="light"] .toggle button.active { color: #fff; } /* white on the grey highlight */
+  html[data-theme="light"] .input:not(:focus) {
+    background: linear-gradient(#fff, #fff) padding-box, linear-gradient(#cfcfcf, #cfcfcf) border-box;
+  }
+  html[data-theme="light"] .theme-btn { color: #1d1d1f; background: rgba(255,255,255,.85); border-color: rgba(0,0,0,.15); }
+  html[data-theme="light"] .toolbar { background: #f4f4f4; color: #1d1d1f; border-bottom: 1px solid #ddd; }
+  html[data-theme="light"] .toolbar button { color: #1d1d1f; border-color: #bbb; }
+  html[data-theme="light"] .toolbar button.save { background: #1d1d1f; color: #fff; border-color: #1d1d1f; }
+  html[data-theme="light"] .toolbar .theme-btn { background: #fff; }
+  html[data-theme="light"] .save-options { background: #fff; border-color: #ddd; box-shadow: 0 8px 24px rgba(0,0,0,.15); }
+  html[data-theme="light"] .toolbar .save-options button { color: #1d1d1f; }
+  html[data-theme="light"] .toolbar .save-options button:hover,
+  html[data-theme="light"] .toolbar .save-options button:focus-visible { background: #f0f0f0; }
+  html[data-theme="light"] .dialog { background: #fff; color: #1d1d1f; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+  html[data-theme="light"] .dialog .close { color: #1d1d1f; }
+  html[data-theme="light"] .samples-list .sample, html[data-theme="light"] .sample-dl { background: #f6f6f6; color: #1d1d1f; border-color: #ddd; }
+  html[data-theme="light"] #viewer, html[data-theme="light"] #frame { background: #fff; }
+  /* theme switch: colours fade instead of snapping (class added for a moment by the toggle) */
+  html.theme-fade *, html.theme-fade *::before, html.theme-fade *::after {
+    transition: background-color .5s, color .5s, border-color .5s, box-shadow .5s, fill .5s !important;
+  }
+  /* theme switch: the new theme grows in a circle from the sun/moon button (--x, --y, --r set by
+     the toggle); browsers without View Transitions get the fade above */
+  ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+  ::view-transition-new(root) { animation: theme-reveal .6s cubic-bezier(.4, 0, .2, 1); }
+  @keyframes theme-reveal { from { clip-path: circle(0 at var(--x) var(--y)); } to { clip-path: circle(var(--r) at var(--x) var(--y)); } }
+
+  @media (max-width: 480px) {
+    .greetings { font-size: 19px; }
+    .toolbar { padding-left: 12px; padding-right: 12px; gap: 6px; }
+    .toolbar button { padding: 0 10px; font-size: 14px; }
+  }
+</style>
+</head>
+<body>
+
+<main id="setup">
+  <button type="button" class="theme-btn" data-theme-toggle aria-label="Switch to light mode" title="Switch to light mode">&#9728;</button>
+  <h2 class="greetings" id="greetings">Upload a spreadsheet or paste data to start.</h2>
+
+  <div class="panel">
+    <input type="text" id="header" class="input" placeholder="Graph Title" autocomplete="off">
+    <input type="text" id="xaxis" class="input" placeholder="X-Axis Title (e.g. Minutes Full)" autocomplete="off">
+    <input type="text" id="yaxis" class="input" placeholder="Y-Axis Title (e.g. % of Total)" autocomplete="off">
+
+    <div class="toggle" id="toggle" role="tablist">
+      <button type="button" class="active" data-mode="file">Upload file</button>
+      <button type="button" data-mode="paste">Paste data</button>
+    </div>
+
+    <div id="mode-file">
+      <label id="drop" class="file-upload-label" for="file">
+        <svg viewBox="0 0 640 512"><path d="M144 480C64.5 480 0 415.5 0 336c0-62.8 40.2-116.2 96.2-135.9c-.1-2.7-.2-5.4-.2-8.1c0-88.4 71.6-160 160-160c59.3 0 111 32.2 138.7 80.2C409.9 102 428.3 96 448 96c53 0 96 43 96 96c0 12.2-2.3 23.8-6.4 34.6C596 238.4 640 290.1 640 352c0 70.7-57.3 128-128 128H144zm79-217c-9.4 9.4-9.4 24.6 0 33.9s24.6 9.4 33.9 0l39-39V392c0 13.3 10.7 24 24 24s24-10.7 24-24V257.9l39 39c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-80-80c-9.4-9.4-24.6-9.4-33.9 0l-80 80z"/></svg>
+        <p id="drop-text"><span class="dnd">Drag and Drop,<br>or</span></p>
+        <span class="browse-button">Browse file</span>
+      </label>
+      <input type="file" id="file" accept=".xlsx,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv">
+    </div>
+
+    <div id="mode-paste" hidden style="width:100%">
+      <textarea id="paste" spellcheck="false" placeholder="Minutes Full	Group A	Group B	Group C
+10	12	5	8
+20	7	9	4
+30	4	6	6
+40	2	3	5"></textarea>
+    </div>
+    <p class="hint" id="hint">.xlsx or .csv, up to 10 MB. First column: the group (a score, or a range like 41-45). Then one column of counts per series. Bars show each group's % of its series' total, and each series gets its own percentile line (% of its count at or below each group) with its quartiles marked. Your data stays on your device unless you choose Save to Cloud.</p>
+
+    <button type="button" class="submit_btn" id="go">Submit</button>
+    <div id="error"></div>
+  </div>
+  <p class="footer">multiresults · ver: 1.0.0</p>
+</main>
+
+<div id="viewer">
+  <div class="toolbar">
+    <span class="status" id="status" role="status"></span>
+    <div class="save-wrap" id="save-wrap">
+      <button type="button" class="save" id="save-menu" aria-haspopup="true" aria-expanded="false">Save &#9662;</button>
+      <div class="save-options" id="save-options" role="menu" hidden>
+        <button type="button" role="menuitem" id="cloud">Cloud<small>share link</small></button>
+        <button type="button" role="menuitem" id="save-svg">SVG<small>image</small></button>
+        <button type="button" role="menuitem" id="save">HTML<small>interactive</small></button>
+      </div>
+    </div>
+    <button type="button" id="back">New</button>
+    <button type="button" id="copy" hidden>Create your own copy</button>
+    <button type="button" class="theme-btn" data-theme-toggle aria-label="Switch to light mode" title="Switch to light mode">&#9728;</button>
+  </div>
+  <!-- sandboxed: graphs opened from share links contain other people's data -->
+  <iframe id="frame" title="Graph" sandbox="allow-scripts allow-popups"></iframe>
+</div>
+
+<div class="overlay" id="ts-overlay">
+  <div class="dialog">
+    <h3>Quick check</h3>
+    <p>Confirming you're human before uploading.</p>
+    <div id="ts-box"></div>
+    <button type="button" class="close" id="ts-cancel">Cancel</button>
+  </div>
+</div>
+
+<div class="overlay" id="share-overlay">
+  <div class="dialog">
+    <h3>Saved to cloud</h3>
+    <p>Anyone with this link can view the graph.</p>
+    <div class="link-row">
+      <input type="text" class="input" id="share-link" readonly>
+      <button type="button" id="share-copy">Copy</button>
+    </div>
+    <button type="button" class="close" id="share-close">Done</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  // ---------- Cloud config ----------
+  var CLOUD_API = "https://graphite-upload.zhengjia.workers.dev"; // the deployed graphite-worker.js
+  var TURNSTILE_SITEKEY = "0x4AAAAAAA453-5HWNT5ifN0";                  // must list this page's domain
+  var ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+  var mode = "file";
+  var fileRows = null;      // rows parsed from the chosen file
+  var fileName = "";
+  var graphHtml = "";       // standalone HTML of the current graph
+  var graphTitle = "";
+  var current = null;       // { title, titles: { x, y }, ds } of the graph on screen
+  var cloudId = null;       // id once the current graph is saved to the cloud
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------- Site chrome: random background + greeting (as on zhengjia.dev) ----------
+  var backgrounds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 20, 21, 22, 23];
+  document.body.style.backgroundImage = "url('https://cdn.zhengjia.dev/static/" +
+    backgrounds[Math.floor(Math.random() * backgrounds.length)] + ".jpg')";
+
+  var hour = new Date().getHours();
+  var hello = hour >= 4 && hour < 12 ? "Good morning!" : hour >= 12 && hour < 19 ? "Good afternoon!" : "Good evening!";
+  $("greetings").textContent = hello + " Upload a spreadsheet or paste data to start.";
+
+  // ---------- Mode toggle ----------
+  var hints = {
+    file: ".xlsx or .csv, up to 10 MB. First column: the group (a score, or a range like 41-45). Then one column of counts per series. Bars show each group's % of its series' total, and each series gets its own percentile line (% of its count at or below each group) with its quartiles marked. Your data stays on your device unless you choose Save to Cloud.",
+    paste: "Copy cells from Excel / Google Sheets, or paste CSV. First column: the group (a score, or a range like 41-45). Then one column of counts per series. Bars show each group's % of its series' total, and each series gets its own percentile line (% of its count at or below each group) with its quartiles marked."
+  };
+  document.querySelectorAll("#toggle button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      mode = btn.dataset.mode;
+      document.querySelectorAll("#toggle button").forEach(function (b) { b.classList.toggle("active", b === btn); });
+      $("toggle").classList.toggle("paste", mode === "paste");
+      $("mode-file").hidden = mode !== "file";
+      $("mode-paste").hidden = mode !== "paste";
+      $("hint").textContent = hints[mode];
+      showError("");
+    });
+  });
+
+  // ---------- File input / drag-and-drop ----------
+  var drop = $("drop");
+  ["dragenter", "dragover"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add("over"); });
+  });
+  ["dragleave", "drop"].forEach(function (ev) {
+    drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove("over"); });
+  });
+  drop.addEventListener("drop", function (e) {
+    var files = e.dataTransfer.files;
+    if (files.length > 1) return rejectFile("Drop one file at a time.");
+    if (files.length) readFile(files[0]);
+  });
+  $("file").addEventListener("change", function (e) {
+    if (e.target.files.length) readFile(e.target.files[0]);
+  });
+
+  // ---------- File validation: only real .xlsx / .csv files ----------
+  var MAX_FILE_MB = 10;
+  var MAX_ROWS = 10000;   // the chart gets sluggish well before this
+  var MAX_SERIES = 100;
+  var DROP_TEXT = $("drop-text").innerHTML;
+
+  function readFile(file) {
+    showError("");
+    var ext = (file.name.match(/\.([^.]+)$/) || [])[1];
+    ext = ext ? ext.toLowerCase() : "";
+    if (ext !== "xlsx" && ext !== "csv") {
+      return rejectFile("Only .xlsx (Excel) and .csv files are supported" + (ext ? " — this is a ." + ext + " file." : "."));
+    }
+    if (file.size === 0) return rejectFile("That file is empty.");
+    if (file.size > MAX_FILE_MB * 1024 * 1024) return rejectFile("That file is over " + MAX_FILE_MB + " MB.");
+
+    var reader = new FileReader();
+    reader.onerror = function () { rejectFile("Couldn't open that file."); };
+    reader.onload = function () {
+      var bytes = new Uint8Array(reader.result);
+      try {
+        var wb = ext === "xlsx" ? readXlsx(bytes) : readCsv(bytes);
+        var rows = sheetRows(wb);
+        toMultiDataset(rows); // check the table now, not only at Submit
+        fileRows = rows;
+        fileName = file.name;
+        $("drop-text").innerHTML = '<span class="filename"></span><br>' + (file.size / 1024 / 1024).toFixed(2) + " MB";
+        $("drop-text").querySelector(".filename").textContent = file.name;
+      } catch (err) {
+        rejectFile(err.message);
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function rejectFile(msg) {
+    fileRows = null;
+    fileName = "";
+    $("file").value = ""; // so choosing the same file again still triggers a change
+    $("drop-text").innerHTML = DROP_TEXT;
+    showError(msg);
+  }
+
+  // .xlsx is a zip ("PK\3\4") holding xl/workbook.xml; anything else renamed to .xlsx is refused.
+  function readXlsx(bytes) {
+    var isZip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+    if (!isZip) throw new Error(looksLikeOldXls(bytes)
+      ? "That's an old .xls file. Open it in Excel and save it as .xlsx."
+      : "That file isn't a real Excel workbook, even though it's named .xlsx.");
+    // zip entry names are stored as plain text; Word files, .ods etc. have no xl/workbook.xml
+    if (!containsAscii(bytes, "xl/workbook.xml")) {
+      throw new Error("That file isn't an Excel workbook (it may be a Word, Numbers or OpenOffice file renamed to .xlsx).");
+    }
+    var wb;
+    try {
+      wb = XLSX.read(bytes, { type: "array", raw: true, cellNF: true });
+    } catch (e) {
+      throw new Error("That Excel file looks damaged or password-protected.");
+    }
+    if (!wb || !wb.SheetNames || !wb.SheetNames.length) throw new Error("That file isn't a real Excel workbook.");
+    return wb;
+  }
+  function containsAscii(bytes, needle) {
+    var first = needle.charCodeAt(0), n = needle.length;
+    outer: for (var i = 0; i <= bytes.length - n; i++) {
+      if (bytes[i] !== first) continue;
+      for (var j = 1; j < n; j++) if (bytes[i + j] !== needle.charCodeAt(j)) continue outer;
+      return true;
+    }
+    return false;
+  }
+  function looksLikeOldXls(bytes) {
+    return bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+  }
+
+  // .csv must be plain text. Decoded as UTF-8, falling back to Windows-1252 for older Excel exports.
+  function readCsv(bytes) {
+    var head = bytes.subarray(0, 65536);
+    if (looksLikeOldXls(bytes) || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
+      throw new Error("That's an Excel file named .csv. Rename it to .xlsx, or export it as CSV.");
+    }
+    for (var i = 0; i < head.length; i++) {
+      if (head[i] === 0) throw new Error("That file isn't a text CSV file.");
+    }
+    var text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch (e) {
+      text = new TextDecoder("windows-1252").decode(bytes);
+    }
+    text = text.replace(/^﻿/, "");
+    if (/^\s*</.test(text)) throw new Error("That file is a web page or XML, not a CSV.");
+    return XLSX.read(text.replace(/\r\n?/g, "\n"), { type: "string", raw: true });
+  }
+
+  // ---------- Spreadsheet -> rows of cells ----------
+  // Rows hold SheetJS cell objects ({ t: type, v: value, w: displayed text }) so labels can keep
+  // what Excel shows ("1-May-24") while values use the underlying number ($1,234.50 -> 1234.5).
+  function sheetRows(wb) {
+    // first sheet that actually has data (some workbooks start with an empty or cover sheet)
+    for (var s = 0; s < wb.SheetNames.length; s++) {
+      var rows = sheetToRows(wb.Sheets[wb.SheetNames[s]]);
+      if (rows.filter(function (row) { return row.some(hasText); }).length >= 2) return rows;
+    }
+    return [];
+  }
+
+  function sheetToRows(ws) {
+    if (!ws || !ws["!ref"]) return [];
+    var range = XLSX.utils.decode_range(ws["!ref"]);
+    var rows = [];
+    for (var r = range.s.r; r <= range.e.r; r++) {
+      var row = [];
+      for (var c = range.s.c; c <= range.e.c; c++) row.push(ws[XLSX.utils.encode_cell({ r: r, c: c })] || null);
+      rows.push(row);
+    }
+    return rows;
+  }
+
+  // raw: keep text as typed ("1-May-24" must not be reinterpreted and shown as "5/1/24")
+  function parsePasted(text) {
+    return sheetRows(XLSX.read(text.replace(/\r\n?/g, "\n"), { type: "string", raw: true }));
+  }
+
+  // What Excel displays in the cell, tidied up ("" for blanks and errors like #DIV/0!).
+  function cellText(cell) {
+    if (!cell || cell.t === "e" || cell.t === "z") return "";
+    if (cell.t === "n" && isDefaultDateFormat(cell.z)) return defaultDateText(cell.v);
+    var s = cell.w != null ? cell.w : cell.v != null ? cell.v : "";
+    return String(s).replace(/[  ]/g, " ").replace(/\s+/g, " ").trim();
+  }
+  function hasText(cell) { return cellText(cell) !== ""; }
+
+  // Excel's built-in short date (format 14) follows the viewer's locale inside Excel, but the
+  // parser always renders it US-style (5/1/24). Show an unambiguous "1 May 2024" instead.
+  function isDefaultDateFormat(z) {
+    return typeof z === "string" && /^m\/d\/yy(yy)?$/i.test(z);
+  }
+  function defaultDateText(serial) {
+    var d = XLSX.SSF.parse_date_code(serial);
+    if (!d) return String(serial);
+    return new Date(d.y, d.m - 1, d.d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  }
+
+  // A cell's numeric value as a string, or "" if it isn't a number.
+  function cellNumber(cell) {
+    if (!cell || cell.t === "e" || cell.t === "b" || cell.t === "z") return "";
+    if (cell.t === "n") {
+      var v = cell.v;
+      if (/%\s*$/.test(cell.w || "")) v = +(v * 100).toPrecision(12); // 0.25 shown as 25% -> 25
+      return String(v);
+    }
+    return parseNumberText(cellText(cell));
+  }
+
+  // Numbers typed or imported as text: "$1,234.50", "(500)", "S$ 2,000", "12.5%", "1.234,56", "1.2E+05".
+  function parseNumberText(s) {
+    s = s.replace(/[\s']/g, "");
+    if (!s) return "";
+    if (/^[-+]?\d*\.?\d+e[-+]?\d+$/i.test(s)) return String(Number(s));
+    var negative = /^\(.*\)$/.test(s) || /^[-−]|[-−]$/.test(s.replace(/[^0-9.,\-−]/g, ""));
+    s = s.replace(/[^0-9.,]/g, "");
+    if (!/\d/.test(s)) return "";
+    var dot = s.lastIndexOf("."), comma = s.lastIndexOf(",");
+    if (dot > -1 && comma > -1) {
+      s = comma > dot ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, ""); // 1.234,56 vs 1,234.56
+    } else if (comma > -1) {
+      s = /^\d{1,3}(,\d{3})+$/.test(s) ? s.replace(/,/g, "") : s.replace(",", ".");   // 1,234 vs 1,5
+    } else if ((s.match(/\./g) || []).length > 1) {
+      s = s.replace(/\./g, "");                                                        // 1.234.567
+    }
+    var n = parseFloat(s);
+    if (isNaN(n)) return "";
+    return String(negative ? -n : n);
+  }
+
+  // ---------- Rows -> Flourish data (same layout the Flask version expected) ----------
+  // Header row = series names; first column = x labels; the rest = one series per column.
+  function toDataset(rows) {
+    rows = (rows || []).filter(function (r) { return r.some(hasText); });
+    // skip title lines above the table: the header is the first row with 2+ filled cells
+    var start = 0;
+    while (start < rows.length && rows[start].filter(hasText).length < 2) start++;
+    if (rows.length && start === rows.length) {
+      throw new Error("Need at least two columns: labels in the first, numbers in the columns after it.");
+    }
+    rows = rows.slice(start);
+    if (rows.length < 2) throw new Error("Need a header row and at least one data row.");
+
+    // drop columns that are completely empty (cleared-but-formatted columns still count toward
+    // the sheet's range); the first remaining column holds the labels
+    var width = 0;
+    rows.forEach(function (r) { width = Math.max(width, r.length); });
+    var used = [];
+    for (var c = 0; c < width; c++) {
+      if (rows.some(function (r) { return hasText(r[c]); })) used.push(c);
+    }
+    var labelCol = used[0], valueCols = used.slice(1);
+    if (!valueCols.length) throw new Error("Need at least two columns: labels in the first, values after.");
+
+    var header = rows[0];
+    var columns = valueCols.map(function (c, k) { return cellText(header[c]) || "Series " + (k + 1); });
+
+    var data = [];
+    for (var i = 1; i < rows.length; i++) {
+      var label = cellText(rows[i][labelCol]);
+      if (!label || label.charAt(0) === "=") continue;
+      if (/^(grand\s+)?(totals?|sum|subtotal)$/i.test(label)) continue; // totals row would dwarf the series
+      var values = valueCols.map(function (c) { return cellNumber(rows[i][c]); });
+      if (values.every(function (v) { return v === ""; })) continue;    // notes like "Source: ..."
+      data.push({ label: label, value: values });
+    }
+    // rows without a single number were skipped above, so an empty list means nothing to plot
+    if (!data.length) throw new Error("No numbers found to plot. Put labels in the first column and numbers in the columns after it.");
+    if (data.length > MAX_ROWS) throw new Error("Too many rows to graph (" + data.length + "). The limit is " + MAX_ROWS + ".");
+    if (columns.length > MAX_SERIES) throw new Error("Too many series (" + columns.length + "). The limit is " + MAX_SERIES + ".");
+    return { columns: columns, data: data, labelType: guessLabelType(data) };
+  }
+
+  // Multi Results: a column of groups (scores or ranges like "41-45"), then one column of counts
+  // per series (e.g. one per operator). One series works too, and gives the same quartiles as Results.
+  function toMultiDataset(rows) {
+    var ds = toDataset(rows);
+    ds.data.forEach(function (d) {
+      d.value = d.value.map(function (x, s) {
+        var v = x === "" ? 0 : +x;
+        if (!(v >= 0)) throw new Error("Counts can't be negative (" + ds.columns[s] + ", " + d.label + ").");
+        return String(v);
+      });
+    });
+    ds.columns.forEach(function (name, s) {
+      var total = ds.data.reduce(function (sum, d) { return sum + +d.value[s]; }, 0);
+      if (!(total > 0)) throw new Error("The series “" + name + "” has no counts, so it has no percentiles.");
+    });
+    // Percentiles count upwards from the lowest group. If every label starts with a number
+    // (85, 41-45, 4.5) sort by it; otherwise keep the table's order, lowest first.
+    var lower = function (label) { var m = /^\s*(-?\d+(?:\.\d+)?)/.exec(label); return m ? +m[1] : NaN; };
+    if (ds.data.every(function (d) { return !isNaN(lower(d.label)); })) {
+      ds.data = ds.data
+        .map(function (d, i) { return { d: d, i: i }; })
+        .sort(function (a, b) { return lower(a.d.label) - lower(b.d.label) || a.i - b.i; })
+        .map(function (x) { return x.d; });
+    }
+    return ds;
+  }
+
+  // Series s: % of its count at or below each group, to 1 decimal place.
+  function percentiles(ds, s) {
+    var total = ds.data.reduce(function (sum, d) { return sum + +d.value[s]; }, 0), running = 0;
+    return ds.data.map(function (d) {
+      running += +d.value[s];
+      return Math.round(running / total * 1000) / 10;
+    });
+  }
+
+  // 1Q, median and 3Q: the first group whose percentile reaches 25%, 50% and 75% (as on Results).
+  function quartiles(ds, pct) {
+    return [["1Q", 25], ["Median", 50], ["3Q", 75]].map(function (q) {
+      for (var i = 0; i < pct.length; i++) {
+        if (pct[i] >= q[1]) return { name: q[0], label: String(ds.data[i].label), index: i };
+      }
+      return { name: q[0], label: String(ds.data[pct.length - 1].label), index: pct.length - 1 };
+    });
+  }
+
+  // Runs INSIDE the chart page (injected via toString, so it must not use anything from this
+  // page). On a narrow screen there isn't room for every group, so neighbouring groups are
+  // merged (each series' counts added up, percentiles recalculated). Quartile markers keep their
+  // exact values ("Median: 30") and sit on the merged group that contains them.
+  // groups: [{ label, counts: [one per series] }]; quarts: per series, [1Q, Median, 3Q].
+  function fitGroups(groups, quarts, width) {
+    var n = groups.length ? groups[0].counts.length : 0;
+    var maxBars = Math.max(6, Math.floor((width - 140) / (10 + 6 * n))); // grouped bars need more room
+    var k = groups.length <= maxBars ? 1 : Math.ceil(groups.length / maxBars);
+    var range = /^\s*(-?\d+(?:\.\d+)?)\s*[-–]\s*(-?\d+(?:\.\d+)?)\s*$/;
+    function mergedLabel(first, last) {
+      var a = range.exec(first), b = range.exec(last);
+      return (a ? a[1] : first) + "–" + (b ? b[2] : last);
+    }
+    var buckets = [];
+    for (var i = 0; i < groups.length; i += k) {
+      var part = groups.slice(i, i + k), counts = [];
+      for (var s = 0; s < n; s++) counts.push(part.reduce(function (sum, g) { return sum + g.counts[s]; }, 0));
+      buckets.push({ label: part.length === 1 ? part[0].label : mergedLabel(part[0].label, part[part.length - 1].label), counts: counts });
+    }
+    var totals = [], pct = buckets.map(function () { return []; });
+    for (var t = 0; t < n; t++) {
+      var total = buckets.reduce(function (sum, b) { return sum + b.counts[t]; }, 0), running = 0;
+      totals.push(total);
+      buckets.forEach(function (b, j) { running += b.counts[t]; pct[j].push(Math.round(running / total * 1000) / 10); });
+    }
+    var marks = [];
+    quarts.forEach(function (qs, s) {
+      qs.forEach(function (q) { marks.push({ series: s, name: q.name, label: q.label, at: Math.floor(q.index / k) }); });
+    });
+    return { k: k, buckets: buckets, totals: totals, pct: pct, marks: marks };
+  }
+
+  // Labels are shown exactly as Excel displays them. Only plain years (2021, 2022...) are left
+  // for the chart to treat as time; anything else ("May 1", "1-May-24", "Q3") stays as text
+  // so it isn't misread as a year.
+  function guessLabelType(data) {
+    return data.every(function (d) { return /^\d{4}$/.test(d.label); }) ? "auto" : "string";
+  }
+
+  // ---------- Build the standalone graph page ----------
+  function js(v) {
+    // JSON that is safe to drop inside a <script> block
+    return JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+  }
+
+  // Chart files mirrored from the Flourish "Line, bar and pie charts" template (combo/static/).
+  var COMBO_STATIC = "https://cdn.zhengjia.dev/graphite/combo/";
+
+  // Series colours, as on Bar Chart; a series' bars, percentile line and quartile markers share one.
+  var PALETTE = ["#135ae1", "#f54e8b", "#2197ff", "#f2b90f", "#9852d9", "#058896", "#fa6502", "#09aa64", "#de2c35", "#a7abaf", "#808080"];
+
+  function buildGraphHtml(title, titles, ds) {
+    // The template draws the FIRST `secondary_series` value columns as lines on the right axis, so
+    // each row is [percentile of every series..., count of every series...]. The chart page builds
+    // the rows itself, as it merges groups on narrow screens (see fitGroups / multiChart).
+    var n = ds.columns.length;
+    var groups = ds.data.map(function (d) { return { label: String(d.label), counts: d.value.map(Number) }; });
+    var quarts = ds.columns.map(function (c, s) { return quartiles(ds, percentiles(ds, s)); });
+    var colors = ds.columns.map(function (c, s) { return PALETTE[s % PALETTE.length]; });
+    // The template picks the lines by name (the first `secondary_series` column names), so a
+    // series' line can't share its bars' name: it is "<series> percentile" (popups show that).
+    var lineNames = ds.columns.map(function (c) { return c + " percentile"; });
+    var settings = {
+      "chart_type": "column_grouped_line",
+      "labels": true, // the number above each bar
+      "labels_column_align": "above",
+      "labels_bar_autohide": false,   // grouped bars: the template hides every label otherwise
+      "secondary_series": n,
+      "data_trans_duration": 1500,
+      "layout.title": title,
+      "line_curve": "curveMonotoneX", // smooth without overshooting the data
+      "dot_mode": "on",               // a dot at every group; the quartile markers sit on these
+      "color.categorical_palette": colors.concat(colors),
+      // and by name, in case the template orders its colours differently ("name: colour" per line)
+      "color.categorical_custom_palette": ds.columns.map(function (c, s) {
+        return c.replace(/[\r\n]+/g, " ") + ": " + colors[s] + "\n" + lineNames[s].replace(/[\r\n]+/g, " ") + ": " + colors[s];
+      }).join("\n"),
+      // numbers above the bars but not on the line's dots (several lines of them are unreadable):
+      // the template only allows that as a list of "series: value" points, written by the chart page
+      "labels_to_display": "custom",
+      "labels_to_display_custom": "",
+      // one series: no legend; several: show which colour is which
+      "legend_mode": n > 1 ? "auto" : "off",
+      // click a series in the legend to show only it (bars, line and markers; see multiChart)
+      "legend_filter_mode": n > 1 ? "filter-in" : "none",
+      "x.title": titles.x,
+      "y.title": titles.y,
+      "y2.title": /[#&](data|gzip)=/.test(location.hash) ? "" : "Percentile",
+      "y2.linear_min": 0,
+      "y2.linear_max": 100,
+      // set the property, not a new object: the template's formatters keep a reference to the original
+      "number_format_secondary.suffix": "%",
+      // bars are % of their series' total: totals can differ a lot (e.g. 187 vs 62), and the
+      // shapes are what get compared
+      "number_format.suffix": "%",
+      "y.gridlines_visible": false,
+      "y.linear_max": null,
+      "y.show_scale_settings": false,
+      "layout.footer_logo_enabled": false,
+      "layout.header_logo_enabled": false,
+      // same font as Graphite's line charts (the template defaults to Canva Sans)
+      "layout.body_font": { name: "Source Sans Pro", url: "https://fonts.googleapis.com/css?family=Source+Sans+Pro:400,700" },
+      "layout.subtitle": ""           // the "groups merged" note, set by the chart page
+    };
+    var numberMeta = { type: "number", type_id: "number$comma_point", output_format_id: "number$comma_point" };
+    var columnNames = { data: { label: "Group", metadata: [], value: lineNames.concat(ds.columns) } };
+    var metadata = {
+      data: {
+        // groups are categories ("41-45", "85"), so labels stay text
+        label: { type: "string", type_id: "string$arbitrary_string", output_format_id: "string$arbitrary_string" },
+        metadata: [],
+        value: ds.columns.concat(ds.columns).map(function () { return numberMeta; })
+      }
+    };
+    var themed = chartTheme(); // dark / light colours for the chart
+    Object.keys(themed).forEach(function (k) { if (k !== "_bg") settings[k] = themed[k]; });
+    var cfg = {
+      groups: groups, quarts: quarts, names: ds.columns, colors: colors,
+      columnNames: columnNames.data, metadata: metadata.data,
+      mergeNote: "Some groups have been merged to fit this narrow screen. Best viewed on desktop.",
+      look: { bg: themed._bg } // label halo
+    };
+    var S = "script";
+    // Page tags are split ("</" + "body>") so dev servers that inject a script before the first
+    // closing body tag in the file (e.g. VS Code Live Server) don't inject it into this string.
+    return '<!DOCTYPE html>\n<html>\n<' + 'head>\n<meta charset="utf-8">\n' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
+      "<title>" + esc(title || "Graph") + "</title>\n" +
+      '<link rel="stylesheet" href="' + COMBO_STATIC + 'choices.min.css">\n' +
+      '<link rel="stylesheet" type="text/css" href="' + COMBO_STATIC + 'bundle.css">\n' +
+      '<style id="choices-styles"></style>\n</' + 'head>\n<' + 'body style="transform: translateZ(0); background: ' + themed._bg + '">\n' +
+      "<" + S + '>window.Flourish = ' + js({ static_prefix: COMBO_STATIC.replace(/\/$/, ""), environment: "live", is_read_only: true }) + ';</' + S + ">\n" +
+      "<" + S + ' src="' + COMBO_STATIC + 'template.js"></' + S + ">\n" +
+      // same embed script as Graphite's line charts
+      "<" + S + ' src="https://cdn.zhengjia.dev/graph/static/embedded.js"></' + S + ">\n" +
+      "<" + S + ">\n" +
+      "function _Flourish_unflattenInto(dest, src) {\n" +
+      "  dest = dest || {};\n" +
+      "  for (var k in src) {\n" +
+      "    var t = dest;\n" +
+      "    for (var i = k.indexOf(\".\"), p = 0; i >= 0; i = k.indexOf(\".\", p = i + 1)) {\n" +
+      "      var s = k.substring(p, i);\n" +
+      "      if (!(s in t)) t[s] = {};\n" +
+      "      t = t[s];\n" +
+      "    }\n" +
+      "    t[k.substring(p)] = src[k];\n" +
+      "  }\n" +
+      "  return dest;\n" +
+      "}\n" +
+      "_Flourish_unflattenInto(window.template.state, " + js(settings) + ");\n" +
+      "var _fitGroups = " + fitGroups.toString() + ";\n" +
+      // Fill the window. embedded.js decides fixed_height by reading the parent page's URL, which
+      // the sandbox can block; it then falls back to a set height by width (400px on phones,
+      // 650px on desktop) and leaves the rest of the screen empty. Force it, and stop re-checks.
+      "Flourish.fixed_height = true;\n" +
+      "Flourish.checkHeight = function () {};\n" +
+      // data, quartile markers, re-fit on resize (see multiChart)
+      "(" + multiChart.toString() + ")(" + js(cfg) + ");\n" +
+      // answers the parent page's "Save > SVG" (see svgExporter)
+      "(" + svgExporter.toString() + ")();\n" +
+      "(" + themeReceiver.toString() + ")();\n" +
+      "</" + S + ">\n</" + "body>\n</" + "html>\n";
+  }
+
+  // Runs INSIDE the chart page (injected via toString, so it must not use anything from this page
+  // except _fitGroups). Sets the chart's data (bars as % of each series' total) and draws it, then
+  // adds the quartile markers: for each series a short tick across its percentile line at its 1Q,
+  // median and 3Q group, labelled in the series' colour. They are drawn in an SVG over the chart,
+  //   placed on the line's dots, and follow them while the chart animates, resizes or hides a series.
+  function multiChart(cfg) {
+    var t = window.template, n = cfg.names.length, fit = null;
+    function rows() {
+      var d = fit.buckets.map(function (b, j) {
+        var bars = b.counts.map(function (c, s) { return Math.round(c / fit.totals[s] * 1000) / 10; });
+        return { label: b.label, metadata: [], value: fit.pct[j].concat(bars) };
+      });
+      d.column_names = cfg.columnNames;
+      d.metadata = cfg.metadata;
+      // label every bar ("Group A: 22.6", once per distinct value) except empty ones (a long
+      // tail of "0%" is noise); the lines get none
+      var seen = {};
+      d.forEach(function (row) {
+        cfg.names.forEach(function (name, s) {
+          if (row.value[n + s]) seen[name.replace(/[:\r\n]+/g, " ").trim() + ": " + row.value[n + s]] = 1;
+        });
+      });
+      t.state.labels_to_display_custom = Object.keys(seen).join("\n");
+      return d;
+    }
+    // Fit the groups to the window width (nested settings are set property by property: the
+    // template keeps references to the original objects). false if nothing changed.
+    function applyFit(force) {
+      var f = _fitGroups(cfg.groups, cfg.quarts, window.innerWidth);
+      if (!force && fit && f.k === fit.k) return false;
+      fit = f;
+      t.data.data = rows(); // a new array: the chart only re-reads its data when the array changes
+      t.state.layout.subtitle = f.k > 1 ? cfg.mergeNote : "";
+      return true;
+    }
+    applyFit(true);
+    t.draw();
+
+    var look = cfg.look;
+
+    // ----- quartile markers -----
+    var NS = "http://www.w3.org/2000/svg";
+    var layer = document.createElementNS(NS, "svg");
+    layer.setAttribute("class", "graphite-quartiles");
+    layer.setAttribute("aria-hidden", "true");
+    layer.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;overflow:visible;z-index:5";
+    document.body.appendChild(layer);
+    window._graphiteMarks = { layer: layer, fit: function () { return fit; } }; // for inspection
+
+    window.addEventListener("message", function (e) { // theme switch (see themeReceiver)
+      var th = e.source === window.parent && e.data && e.data.graphiteTheme;
+      if (!th) return;
+      look.bg = th._bg;
+      last = "";
+    });
+
+    var short = { "1Q": "1Q", "Median": "Med", "3Q": "3Q" };
+    var last = "";
+    // a series is named "<series> percentile" on its line (see buildGraphHtml)
+    var lineIndex = {};
+    cfg.names.forEach(function (name, s) { lineIndex[name + " percentile"] = s; });
+    // the legend lists each series twice (line + bars): keep the bars' entries only, from the
+    // moment the template (re)draws the legend
+    function tidyLegend() {
+      [].forEach.call(document.querySelectorAll(".fl-legend-item"), function (el) {
+        var hide = lineIndex.hasOwnProperty(el.textContent.trim());
+        if (hide !== (el.style.display === "none")) el.style.display = hide ? "none" : "";
+      });
+    }
+    tidyLegend();
+    new MutationObserver(tidyLegend).observe(document.body, { childList: true, subtree: true });
+
+    // Clicking a series in the legend shows only that series; clicking it again (or the
+    // template's "show all") shows them all; another series switches to it. The template's own
+    // click would keep only the clicked name, i.e. the bars without their "... percentile" line,
+    // so the click is caught first and the filter set to both.
+    function legendClick(e) {
+      if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
+      var item = e.target.closest && e.target.closest(".fl-legend-item");
+      if (!item) return;
+      var name = item.textContent.trim();
+      if (cfg.names.indexOf(name) < 0) return;
+      e.stopPropagation();
+      e.preventDefault();
+      var shown = t.state.series_filter;
+      t.state.series_filter = shown.length && shown.indexOf(name) >= 0 ? [] : [name, name + " percentile"];
+      last = "";
+      t.update();
+    }
+    if (n > 1) {
+      document.addEventListener("click", legendClick, true);
+      document.addEventListener("keydown", legendClick, true);
+    }
+    function drawMarks() {
+      var dots = {}; // "series|group label" -> centre of that dot on screen
+      [].forEach.call(document.querySelectorAll("path.data-point-secondary"), function (el) {
+        var d = el.__data__;
+        if (!d || !d.series || !lineIndex.hasOwnProperty(d.series.name) || d.hidden) return;
+        if (+(el.getAttribute("opacity") || 1) < 0.5) return; // fading in or out
+        var r = el.getBoundingClientRect();
+        if (!r.width) return;
+        dots[lineIndex[d.series.name] + "|" + d.label] = { x: r.left + r.width / 2 + scrollX, y: r.top + r.height / 2 + scrollY, r: r.width / 2 };
+      });
+      var marks = fit.marks.map(function (m) {
+        var p = dots[m.series + "|" + fit.buckets[m.at].label];
+        // merged groups: say which group the quartile really is
+        return p && { m: m, p: p, text: short[m.name] + (fit.k > 1 ? " " + m.label : "") };
+      }).filter(Boolean);
+      // redraw only when something moved (bar numbers fade in after the dots, and they count too)
+      var shown = [].filter.call(document.querySelectorAll("g.data-label"), function (el) { return el.getAttribute("opacity") !== "0"; }).length;
+      var key = JSON.stringify(marks.map(function (o) { return [Math.round(o.p.x), Math.round(o.p.y), o.text]; })) + look.bg + shown;
+      if (key === last) return;
+      last = key;
+
+      while (layer.firstChild) layer.removeChild(layer.firstChild);
+      var font = "700 12px 'Source Sans Pro', sans-serif", H = 17; // H: a label's pill height
+      var ctx = document.createElement("canvas").getContext("2d");
+      ctx.font = font;
+      // Each label goes as close to its dot as it can without covering a line, a dot, a bar's
+      // number or another label: first up-left of the dot (the lines rise to the right, so that
+      // side tends to be clear), then the other sides, further out each round.
+      var blocked = [];
+      function box(x1, y1, x2, y2) { return { x1: x1, y1: y1, x2: x2, y2: y2 }; }
+      function free(b) {
+        return blocked.every(function (o) { return b.x2 < o.x1 || b.x1 > o.x2 || b.y2 < o.y1 || b.y1 > o.y2; });
+      }
+      [].forEach.call(document.querySelectorAll("path.line"), function (el) { // the lines, sampled
+        var m = el.getScreenCTM(), len = el.getTotalLength ? el.getTotalLength() : 0;
+        if (!m || !len || +(el.getAttribute("opacity") || 1) < 0.5) return;
+        for (var l = 0; l <= len; l += 5) {
+          var q = el.getPointAtLength(l), sx = m.a * q.x + m.c * q.y + m.e + scrollX, sy = m.b * q.x + m.d * q.y + m.f + scrollY;
+          blocked.push(box(sx - 2, sy - 2, sx + 2, sy + 2));
+        }
+      });
+      [].forEach.call(document.querySelectorAll("g.data-label"), function (el) { // numbers above bars
+        if (el.getAttribute("opacity") === "0") return;
+        var r = el.getBoundingClientRect();
+        if (r.width) blocked.push(box(r.left + scrollX, r.top + scrollY, r.right + scrollX, r.bottom + scrollY));
+      });
+      marks.forEach(function (o) { blocked.push(box(o.p.x - o.p.r - 5, o.p.y - o.p.r - 5, o.p.x + o.p.r + 5, o.p.y + o.p.r + 5)); });
+      var W = document.documentElement.clientWidth;
+      // directions: where the label sits relative to its dot (in label widths / heights)
+      var dirs = [[-1, -1], [-1, 0], [0, -1], [1, 1], [1, 0], [0, 1], [1, -1], [-1, 1]];
+      marks.sort(function (a, b) { return a.p.x - b.p.x || b.p.y - a.p.y; });
+      marks.forEach(function (o) {
+        var w = ctx.measureText(o.text).width + 10, x = o.p.x, y = o.p.y, found = null;
+        for (var dist = 7; dist <= 70 && !found; dist += 7) {
+          for (var i = 0; i < dirs.length && !found; i++) {
+            var dx = dirs[i][0], dy = dirs[i][1];
+            var x1 = dx < 0 ? x - dist - w : dx > 0 ? x + dist : x - w / 2;
+            var y1 = dy < 0 ? y - dist - H : dy > 0 ? y + dist : y - H / 2;
+            var b = box(x1, y1, x1 + w, y1 + H);
+            if (b.x1 > 2 && b.x2 < W - 2 && b.y1 > 2 && free(b)) found = b;
+          }
+        }
+        o.box = found || box(x - 7 - w, y - 7 - H, x - 7, y - 7); // nowhere clear: the usual spot
+        blocked.push(box(o.box.x1 - 2, o.box.y1 - 1, o.box.x2 + 2, o.box.y2 + 1));
+      });
+      marks.forEach(function (o) {
+        var c = cfg.colors[o.m.series];
+        var ring = document.createElementNS(NS, "circle");
+        ring.setAttribute("cx", o.p.x);
+        ring.setAttribute("cy", o.p.y);
+        ring.setAttribute("r", o.p.r + 3.5);
+        ring.setAttribute("style", "fill:none;stroke:" + c + ";stroke-width:2");
+        layer.appendChild(ring);
+        // a thin leader when the label had to move away from its dot
+        var bx = Math.max(o.box.x1, Math.min(o.p.x, o.box.x2)), by = Math.max(o.box.y1, Math.min(o.p.y, o.box.y2));
+        if (Math.hypot(bx - o.p.x, by - o.p.y) > 14) {
+          var lead = document.createElementNS(NS, "line");
+          lead.setAttribute("x1", o.p.x); lead.setAttribute("y1", o.p.y);
+          lead.setAttribute("x2", bx); lead.setAttribute("y2", by);
+          lead.setAttribute("style", "stroke:" + c + ";stroke-width:1;opacity:.7");
+          layer.appendChild(lead);
+        }
+        // a pill in the series' colour with white text: readable over bars of the same colour too
+        var pill = document.createElementNS(NS, "rect");
+        pill.setAttribute("x", o.box.x1);
+        pill.setAttribute("y", o.box.y1);
+        pill.setAttribute("width", o.box.x2 - o.box.x1);
+        pill.setAttribute("height", H);
+        pill.setAttribute("rx", H / 2);
+        pill.setAttribute("style", "fill:" + c + ";stroke:" + look.bg + ";stroke-width:1.5");
+        layer.appendChild(pill);
+        var text = document.createElementNS(NS, "text");
+        text.setAttribute("x", (o.box.x1 + o.box.x2) / 2);
+        text.setAttribute("y", o.box.y2 - 4.5);
+        text.setAttribute("style", "font:" + font + ";fill:#ffffff;text-anchor:middle");
+        text.textContent = o.text;
+        layer.appendChild(text);
+      });
+    }
+    setInterval(function () {
+      // The frame can report a width of 0 while it loads (e.g. a page opened in the background),
+      // which merges groups for a tiny screen, and no resize event may follow: check again here.
+      if (applyFit()) t.update();
+      drawMarks(); // follows the dots while the chart animates, resizes or recolours
+    }, 120);
+
+    // re-merge when the width changes enough (e.g. a phone turned sideways)
+    var resizeTimer;
+    window.addEventListener("resize", function () {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () { if (applyFit()) t.update(); }, 200);
+    });
+  }
+
+  // ---------- Generate / save / back ----------
+  $("go").addEventListener("click", function () {
+    showError("");
+    var title = $("header").value.trim();
+    var titles = { x: $("xaxis").value.trim(), y: $("yaxis").value.trim() };
+    try {
+      var rows;
+      if (mode === "file") {
+        if (!fileRows) throw new Error("Choose an Excel or CSV file first.");
+        rows = fileRows;
+      } else {
+        var text = $("paste").value;
+        if (!text.trim()) throw new Error("Paste some data first.");
+        rows = parsePasted(text);
+      }
+      var ds = toMultiDataset(rows);
+    } catch (err) {
+      showError(err.message);
+      return;
+    }
+    showGraph(title, titles, ds, title || (mode === "file" ? fileName.replace(/\.[^.]+$/, "") : ""));
+  });
+
+  // shared = opened from someone's ?id= link: offer Download / Create your own copy
+  var pageTitle = document.title; // the browser tab shows the graph's title while one is open
+  function showGraph(title, titles, ds, fileTitle, shared) {
+    current = { title: title, titles: titles, ds: ds };
+    document.title = title || pageTitle;
+    cloudId = null;
+    graphTitle = fileTitle || "graph";
+    graphHtml = buildGraphHtml(title, titles, ds);
+    $("frame").srcdoc = graphHtml;
+    $("cloud").disabled = false;
+    $("cloud").hidden = !!shared;
+    $("back").hidden = !!shared;
+    $("copy").hidden = !shared;
+    setStatus("");
+    $("setup").style.display = "none";
+    $("viewer").classList.add("show");
+  }
+
+  // ---------- Theme: dark by default, toggle top-right ----------
+  function theme() { return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark"; }
+  function syncThemeButtons() {
+    var dark = theme() === "dark", label = dark ? "Switch to light mode" : "Switch to dark mode";
+    [].forEach.call(document.querySelectorAll("[data-theme-toggle]"), function (b) {
+      b.innerHTML = dark ? "&#9728;" : "&#9790;"; // sun in dark mode (go light), moon in light mode
+      b.setAttribute("aria-label", label);
+      b.title = label;
+    });
+  }
+  [].forEach.call(document.querySelectorAll("[data-theme-toggle]"), function (b) {
+    b.addEventListener("click", function () {
+      var next = theme() === "dark" ? "light" : "dark";
+      // circle reveal from this button (see the CSS) where the browser can, else a colour fade
+      var reveal = document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var root = document.documentElement, box = b.getBoundingClientRect();
+      var x = box.left + box.width / 2, y = box.top + box.height / 2;
+      root.style.setProperty("--x", x + "px");
+      root.style.setProperty("--y", y + "px");
+      root.style.setProperty("--r", Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + "px");
+      function apply() { // the wipe calls this a moment later, so everything that reads theme() goes here
+        root.setAttribute("data-theme", next);
+        syncThemeButtons();
+        // recolour the chart on screen in place, no redraw (Save > HTML / SVG use the rebuilt page)
+        if ($("viewer").classList.contains("show") && current) {
+          graphHtml = buildGraphHtml(current.title, current.titles !== undefined ? current.titles : current.searchTitle, current.ds);
+          $("frame").contentWindow.postMessage({ graphiteTheme: chartTheme(), instant: reveal }, "*");
+          // with the reveal, wait (up to 0.3 s) for the chart to recolour so the reveal shows it new
+          if (reveal) return new Promise(function (done) {
+            addEventListener("message", function f(e) { if (e.data && e.data.graphiteThemeDone) { removeEventListener("message", f); done(); } });
+            setTimeout(done, 300);
+          });
+        }
+      }
+      if (reveal) document.startViewTransition(apply);
+      else { root.classList.add("theme-fade"); apply(); setTimeout(function () { root.classList.remove("theme-fade"); }, 600); }
+      try { localStorage.setItem("graphite-theme", next); } catch (e) {}
+    });
+  });
+  syncThemeButtons();
+
+  // Runs inside the chart page: on {graphiteTheme} from the parent, sets the new colours and
+  // updates the chart in place, with colour transitions on for a moment so it fades.
+  function themeReceiver() {
+    window.addEventListener("message", function (e) {
+      var th = e.source === window.parent && e.data && e.data.graphiteTheme;
+      if (!th) return;
+      var fade = document.createElement("style"); // fade the colours, unless the parent reveals instead
+      fade.textContent = "*, *::before, *::after { transition: background-color .5s, color .5s, border-color .5s, fill .5s, stroke .5s !important; }";
+      if (!e.data.instant) document.head.appendChild(fade);
+      document.body.style.background = th._bg;
+      var s = {};
+      for (var k in th) if (k !== "_bg") s[k] = th[k];
+      _Flourish_unflattenInto(window.template.state, s);
+      window.template.update();
+      setTimeout(function () { window.parent.postMessage({ graphiteThemeDone: true }, "*"); }, 0);
+      setTimeout(function () { fade.remove(); }, 700);
+    });
+  }
+
+  // Chart colours for the current theme, as Flourish settings (dotted keys, see AGENTS.md).
+  function chartTheme() {
+    var dark = theme() === "dark";
+    var c = dark
+      ? { bg: "#15171c", text: "#e6e6e6", muted: "#a9aeb8", line: "#3a3e46", grid: "#2a2d34", popup: "#24272e", mark: "#d6d6d6" }
+      : { bg: "#ffffff", text: "#333333", muted: "#666666", line: "#dddddd", grid: "#eeeeee", popup: "#ffffff", mark: "#333333" };
+    var s = {
+      "layout.background_color_enabled": true,
+      "layout.background_color": c.bg,
+      "layout.font_color": c.text,
+      "popup.style_popups": true,
+      "popup.fill_color": c.popup,
+      "popup.text_color": c.text,
+      // quartile lines on Results (ignored elsewhere)
+      "axes_highlights.x_line_color": c.mark,
+      "axes_highlights.x_label_color": c.mark,
+      "axes_highlights.x_shadow_color": c.bg
+    };
+    ["x", "y", "y2"].forEach(function (a) {
+      s[a + ".line_and_tick_color"] = c.line;
+      s[a + ".gridline_color"] = c.grid;
+      s[a + ".tick_label_color"] = c.muted;
+      s[a + ".title_color"] = c.text;
+    });
+    s._bg = c.bg;
+    return s;
+  }
+
+  // ---------- Save menu (Cloud / SVG / HTML) ----------
+  function closeSaveMenu() {
+    $("save-options").hidden = true;
+    $("save-menu").setAttribute("aria-expanded", "false");
+  }
+  $("save-menu").addEventListener("click", function (e) {
+    e.stopPropagation();
+    var open = $("save-options").hidden;
+    $("save-options").hidden = !open;
+    this.setAttribute("aria-expanded", String(open));
+  });
+  $("save-options").addEventListener("click", closeSaveMenu);
+  document.addEventListener("click", function (e) { if (!$("save-wrap").contains(e.target)) closeSaveMenu(); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeSaveMenu(); });
+  window.addEventListener("blur", closeSaveMenu); // clicking into the chart frame
+
+  function downloadFile(content, type, ext) {
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([content], { type: type }));
+    a.download = graphTitle.replace(/[\\/:*?"<>|]+/g, "_").slice(0, 80) + ext;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  }
+
+  // SVG: the chart frame is sandboxed, so ask it for the image (see svgExporter).
+  $("save-svg").addEventListener("click", function () {
+    var frame = $("frame"), finished = false;
+    setStatus("Preparing SVG…");
+    function finish(svg, err) {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener("message", onMessage);
+      clearTimeout(timer);
+      if (svg) { downloadFile(svg, "image/svg+xml", ".svg"); setStatus(""); }
+      else setStatus(err || "Couldn't create the SVG", true);
+    }
+    // the chart page may still be loading, so keep asking until it acknowledges
+    var acked = false;
+    function ask() {
+      if (finished || acked) return;
+      frame.contentWindow.postMessage({ graphiteSvg: true }, "*");
+      setTimeout(ask, 500);
+    }
+    function onMessage(e) {
+      if (e.source !== frame.contentWindow || !e.data) return;
+      if (e.data.graphiteSvgAck) acked = true;
+      else if (e.data.graphiteSvgResult) finish(e.data.graphiteSvgResult);
+      else if (e.data.graphiteSvgError) finish(null, "Couldn't create the SVG: " + e.data.graphiteSvgError);
+    }
+    var timer = setTimeout(function () { finish(null, "Couldn't create the SVG (the chart didn't respond)"); }, 25000);
+    window.addEventListener("message", onMessage);
+    ask();
+  });
+
+  // Runs INSIDE the chart page (injected via toString, so it must not use anything from this
+  // page). Answers {graphiteSvg} messages with one standalone SVG of the whole chart: the
+  // Flourish library first turns its HTML parts (title, subtitle, legend) into SVG, then every
+  // SVG on the page is copied to its on-screen position with its computed styles written inline,
+  // so the file looks the same outside the browser.
+  function svgExporter() {
+    var NS = "http://www.w3.org/2000/svg";
+    var PROPS = ["fill", "fill-opacity", "stroke", "stroke-width", "stroke-opacity", "stroke-dasharray",
+      "stroke-linecap", "stroke-linejoin", "opacity", "font-family", "font-size", "font-weight",
+      "font-style", "text-anchor", "dominant-baseline", "letter-spacing", "visibility"];
+    function inline(src, dst) {
+      if (src.nodeType !== 1) return;
+      var cs = getComputedStyle(src), style = "";
+      for (var i = 0; i < PROPS.length; i++) {
+        var v = cs.getPropertyValue(PROPS[i]);
+        if (v) style += PROPS[i] + ":" + v + ";";
+      }
+      if (cs.display === "none") style += "display:none;";
+      // keep the element's own inline style (some charts size shapes there, e.g. clip-path
+      // rectangles with width:...px) and add the computed values after it
+      var own = src.getAttribute("style");
+      dst.setAttribute("style", (own ? own.replace(/;?\s*$/, ";") : "") + style);
+      for (var j = 0; j < src.childNodes.length; j++) inline(src.childNodes[j], dst.childNodes[j]);
+    }
+    // For libraries without the screenshot hook (Graphite's line chart): draw the title,
+    // subtitle and legend (labels + colour swatches) as SVG ourselves.
+    function htmlParts(out) {
+      function textOf(el) {
+        var r = el.getBoundingClientRect(), cs = getComputedStyle(el), txt = el.textContent.replace(/\s+/g, " ").trim();
+        if (!txt || !r.width || cs.display === "none" || cs.visibility === "hidden") return;
+        var t = document.createElementNS(NS, "text"), size = parseFloat(cs.fontSize) || 14;
+        t.setAttribute("x", r.left + (parseFloat(cs.paddingLeft) || 0));
+        t.setAttribute("y", r.top + (parseFloat(cs.paddingTop) || 0) + size * 0.85);
+        t.setAttribute("style", "fill:" + cs.color + ";font-family:" + cs.fontFamily + ";font-size:" + cs.fontSize +
+          ";font-weight:" + cs.fontWeight + ";font-style:" + cs.fontStyle);
+        t.textContent = txt;
+        out.appendChild(t);
+      }
+      [].forEach.call(document.querySelectorAll("#fl-layout-header-container h1, #fl-layout-header-container h2, " +
+        "#fl-layout-header-container h3, #fl-layout-header-container p, .fl-legend-title, .fl-legend-label"), textOf);
+      [].forEach.call(document.querySelectorAll(".fl-legend-swatch"), function (el) {
+        var r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+        if (!r.width || cs.display === "none") return;
+        var s = document.createElementNS(NS, "rect");
+        s.setAttribute("x", r.left); s.setAttribute("y", r.top);
+        s.setAttribute("width", r.width); s.setAttribute("height", r.height);
+        s.setAttribute("rx", parseFloat(cs.borderTopLeftRadius) || 0);
+        s.setAttribute("fill", cs.backgroundColor !== "rgba(0, 0, 0, 0)" ? cs.backgroundColor : cs.borderTopColor);
+        out.appendChild(s);
+      });
+    }
+    function assemble(withHtml) {
+      var W = document.documentElement.clientWidth, H = window.innerHeight;
+      var out = document.createElementNS(NS, "svg");
+      out.setAttribute("xmlns", NS);
+      out.setAttribute("width", W);
+      out.setAttribute("height", H);
+      out.setAttribute("viewBox", "0 0 " + W + " " + H);
+      var style = document.createElementNS(NS, "style");
+      style.textContent = "@import url('https://fonts.googleapis.com/css?family=Source+Sans+Pro:400,700');";
+      out.appendChild(style);
+      var bg = document.createElementNS(NS, "rect");
+      bg.setAttribute("width", "100%");
+      bg.setAttribute("height", "100%");
+      bg.setAttribute("fill", getComputedStyle(document.body).backgroundColor || "#ffffff");
+      out.appendChild(bg);
+      [].forEach.call(document.querySelectorAll("svg"), function (svg) {
+        if (svg.parentNode && svg.parentNode.closest && svg.parentNode.closest("svg")) return; // nested
+        if (svg.classList.contains("fl-ignore-svg-download") || svg.closest(".flourish-popup")) return;
+        var r = svg.getBoundingClientRect(), cs = getComputedStyle(svg);
+        if (!r.width || !r.height || cs.display === "none" || cs.visibility === "hidden") return;
+        // some charts draw beyond their <svg> box (e.g. a 300x150 box filling the whole chart
+        // area), so make the copy at least as big as its container, and let it overflow
+        var box = svg.parentNode && svg.parentNode.getBoundingClientRect ? svg.parentNode.getBoundingClientRect() : r;
+        var copy = svg.cloneNode(true);
+        inline(svg, copy);
+        copy.setAttribute("x", r.left);
+        copy.setAttribute("y", r.top);
+        copy.setAttribute("width", Math.max(r.width, box.right - r.left));
+        copy.setAttribute("height", Math.max(r.height, box.bottom - r.top));
+        copy.setAttribute("overflow", "visible");
+        copy.removeAttribute("id");
+        out.appendChild(copy);
+      });
+      if (withHtml) htmlParts(out);
+      return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(out);
+    }
+    window.addEventListener("message", function (e) {
+      if (!e.data || !e.data.graphiteSvg) return;
+      e.source.postMessage({ graphiteSvgAck: true }, "*");
+      if (busy) return; // a repeated request while the first is still running
+      busy = true;
+      whenStill(function () { exportNow(e); });
+    });
+    // Charts animate in (bars grow, lines draw from width 0, everything fades in), so wait until
+    // the drawing stops changing: compare a quick fingerprint of every shape every 250ms.
+    function fingerprint() {
+      var parts = [];
+      [].forEach.call(document.querySelectorAll("svg rect, svg path, svg g, svg circle, svg line, svg text"), function (el) {
+        parts.push((el.getAttribute("d") || "").length, el.getAttribute("width"), el.getAttribute("height"),
+          el.getAttribute("x"), el.getAttribute("y"), el.getAttribute("transform"), getComputedStyle(el).opacity);
+      });
+      return parts.join(",");
+    }
+    function whenStill(done) {
+      var last = null, same = 0, started = Date.now();
+      (function check() {
+        var now = fingerprint();
+        same = now === last ? same + 1 : 0;
+        last = now;
+        if (same >= 2 || Date.now() - started > 10000) done();
+        else setTimeout(check, 250);
+      })();
+    }
+    var busy = false;
+    function exportNow(e) {
+      var reply = function (msg) { busy = false; e.source.postMessage(msg, "*"); };
+      try {
+        var t = window.template;
+        if (t && typeof t.screenshot === "function") {
+          // the library adds SVG copies of its HTML text, calls back, then removes them again
+          t.screenshot({ format: "svg" }, function () {
+            return new Promise(function (resolve) {
+              try { reply({ graphiteSvgResult: assemble() }); } catch (err) { reply({ graphiteSvgError: String(err && err.message || err) }); }
+              resolve();
+            });
+          });
+        } else {
+          reply({ graphiteSvgResult: assemble(true) });
+        }
+      } catch (err) {
+        reply({ graphiteSvgError: String(err && err.message || err) });
+      }
+    }
+  }
+
+  $("save").addEventListener("click", function () {
+    downloadFile(graphHtml, "text/html", ".html");
+  });
+
+  $("back").addEventListener("click", function () {
+    $("frame").srcdoc = "";
+    $("viewer").classList.remove("show");
+    $("setup").style.display = "";
+    if (location.search || location.hash) history.replaceState(null, "", location.pathname);
+    document.title = pageTitle;
+  });
+
+  // Open the editor pre-filled with the shared graph, as pasted data the viewer can change.
+  $("copy").addEventListener("click", function () {
+    var clean = function (s) { return String(s).replace(/[\t\r\n]+/g, " "); };
+    var lines = ["\t" + current.ds.columns.map(clean).join("\t")];
+    current.ds.data.forEach(function (d) {
+      lines.push([d.label].concat(d.value).map(clean).join("\t"));
+    });
+    $("header").value = current.title;
+    $("xaxis").value = current.titles.x;
+    $("yaxis").value = current.titles.y;
+    $("paste").value = lines.join("\n");
+    document.querySelector('#toggle [data-mode="paste"]').click();
+    $("greetings").textContent = "Edit your copy, then Submit.";
+    $("back").click();
+  });
+
+  // ---------- Save to Cloud ----------
+  // 1. Turnstile check  2. Worker signs a one-off upload URL for exactly this many bytes
+  // 3. browser PUTs the JSON straight to Backblaze  4. show the ?id= share link
+  $("cloud").addEventListener("click", function () {
+    if (cloudId) return openShare(cloudId);
+    var body = new Blob([JSON.stringify({
+      v: 1,
+      kind: "multiresults",
+      title: current.title,
+      titles: current.titles,
+      columns: current.ds.columns,
+      data: current.ds.data,
+      labelType: current.ds.labelType
+    })], { type: "application/json" });
+
+    $("cloud").disabled = true;
+    setStatus("");
+    turnstileToken()
+      .then(function (token) {
+        setStatus("Uploading…");
+        return api("/graphite/sign", { method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: token, size: body.size }) });
+      })
+      .then(function (signed) {
+        return fetch(signed.uploadUrl, { method: "PUT", headers: signed.headers, body: body }).then(function (res) {
+          if (!res.ok) throw new Error("Upload failed (" + res.status + ")");
+          return signed.id;
+        });
+      })
+      .then(function (id) {
+        cloudId = id;
+        setStatus("Saved to cloud");
+        openShare(id);
+      })
+      .catch(function (err) {
+        if (err.message !== "cancelled") setStatus(err.message || "Upload failed", true);
+        else setStatus("");
+      })
+      .then(function () { $("cloud").disabled = false; });
+  });
+
+  var tsWidget = null, tsReject = null;
+  function turnstileToken() {
+    return new Promise(function (resolve, reject) {
+      if (!window.turnstile) return reject(new Error("Verification didn't load — check your connection"));
+      tsReject = reject;
+      $("ts-overlay").classList.add("show");
+      if (tsWidget !== null) turnstile.remove(tsWidget);
+      tsWidget = turnstile.render("#ts-box", {
+        sitekey: TURNSTILE_SITEKEY,
+        callback: function (token) { closeTurnstile(); resolve(token); },
+        "error-callback": function () { closeTurnstile(); reject(new Error("Verification failed — please try again")); }
+      });
+    });
+  }
+  function closeTurnstile() {
+    $("ts-overlay").classList.remove("show");
+    if (tsWidget !== null) { turnstile.remove(tsWidget); tsWidget = null; }
+    tsReject = null;
+  }
+  $("ts-cancel").addEventListener("click", function () {
+    var reject = tsReject;
+    closeTurnstile();
+    if (reject) reject(new Error("cancelled"));
+  });
+
+  function openShare(id) {
+    var link = location.origin + location.pathname + "?id=" + id;
+    $("share-link").value = link;
+    $("share-copy").textContent = "Copy";
+    $("share-overlay").classList.add("show");
+    $("share-link").select();
+  }
+  $("share-copy").addEventListener("click", function () {
+    var link = $("share-link").value;
+    var done = function () { $("share-copy").textContent = "Copied"; };
+    if (navigator.clipboard) navigator.clipboard.writeText(link).then(done, function () { $("share-link").select(); });
+    else { $("share-link").select(); document.execCommand("copy"); done(); }
+  });
+  $("share-close").addEventListener("click", function () { $("share-overlay").classList.remove("show"); });
+
+  function api(path, opts) {
+    return fetch(CLOUD_API + path, opts).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (out) {
+        if (!res.ok) throw new Error(out.error || "Request failed (" + res.status + ")");
+        return out;
+      });
+    }, function () { throw new Error("Couldn't reach the cloud service"); });
+  }
+
+  // ---------- Open a shared graph (?id=...) ----------
+  // ?id=sample is a built-in demo graph, so it loads instantly without the cloud.
+  var SAMPLE = (function () {
+    var rows = [["10", 40, 12, 25], ["20", 31, 9, 22], ["30", 25, 8, 16], ["40", 19, 6, 12], ["50", 15, 5, 9],
+                ["60", 12, 5, 6], ["70", 9, 4, 4], ["80", 7, 3, 3], ["90", 5, 3, 2], ["100", 4, 2, 2],
+                ["110", 3, 2, 1], ["120", 7, 3, 2]];
+    return {
+      kind: "multiresults", title: "Sample", titles: { x: "Minutes Full", y: "% of Total" }, labelType: "string",
+      columns: ["Group A", "Group B", "Group C"],
+      data: rows.map(function (r) { return { label: r[0], value: r.slice(1) }; })
+    };
+  })();
+
+  // #data=<base64url CSV> (made by tools/csv_to_link.py): decode to CSV text, then draw it as pasted data
+  // #gzip=<base64url gzipped CSV>: the same, unzipped first
+  // no title or axis titles (see buildGraphHtml); the line chart's search bar says "Search"
+  var linkParams = new URLSearchParams(location.hash.slice(1));
+  var linkData = linkParams.get("data") || linkParams.get("gzip");
+  if (linkData) {
+    try {
+      if ($("searchbar")) $("searchbar").value = "Search";
+      var bin = atob(linkData.replace(/-/g, "+").replace(/_/g, "/"));
+      var linkStream = new Blob([Uint8Array.from(bin, function (c) { return c.charCodeAt(0); })]).stream();
+      if (linkParams.get("gzip")) linkStream = linkStream.pipeThrough(new DecompressionStream("gzip"));
+      new Response(linkStream).text().then(function (text) {
+        $("paste").value = text;
+        document.querySelector('#toggle [data-mode="paste"]').click();
+        $("go").click();
+      }, function () { showError("The data in that link is damaged."); });
+    } catch (e) {
+      showError("The data in that link is damaged.");
+    }
+  }
+
+  var sharedId = new URLSearchParams(location.search).get("id");
+  if (sharedId === "sample") {
+    var sample = fromSaved(SAMPLE);
+    showGraph(sample.title, sample.titles, sample, sample.title, true);
+  } else if (sharedId) {
+    if (!ID_RE.test(sharedId)) {
+      showError("That share link isn't valid.");
+    } else {
+      $("greetings").textContent = "Loading shared graph…";
+      api("/graphite/load?id=" + sharedId)
+        .then(function (saved) {
+          var ds = fromSaved(saved);
+          showGraph(ds.title, ds.titles, ds, ds.title, true);
+        })
+        .catch(function (err) {
+          $("greetings").textContent = hello + " Upload a spreadsheet or paste data to start.";
+          showError(err.message);
+        });
+    }
+  }
+
+  // Saved files come from other people: keep only the expected shape, as plain strings.
+  // The chart renders titles as HTML, so angle brackets are dropped too.
+  function fromSaved(s) {
+    var str = function (v) { return v == null ? "" : String(v).replace(/[<>]/g, ""); };
+    // a link for another kind of graph: open it on that graph's page instead (same ?id= / #data=)
+    var kind = s && (s.kind || "line");
+    if (s && kind !== "multiresults") {
+      var page = { line: "", combo: "combo/", histogram: "histogram/", results: "results/", multiresults: "multiresults/", barchart: "barchart/", barchart_adjust: "barchart_adjust/" }[kind];
+      if (page == null) throw new Error("That link is for a kind of graph this page doesn't know.");
+      location.replace(location.pathname.replace(/\/?(index\.html)?$/, "").replace(/[^\/]*$/, "") + page + location.search + location.hash);
+      throw new Error("Opening it in the right graph…");
+    }
+    if (!s || !Array.isArray(s.columns) || !Array.isArray(s.data)) throw new Error("That shared graph is damaged.");
+    var columns = s.columns.map(str);
+    var data = s.data.filter(function (d) { return d && Array.isArray(d.value); }).map(function (d) {
+      return { label: str(d.label), value: d.value.slice(0, columns.length).map(str) };
+    });
+    if (!columns.length || !data.length) throw new Error("That shared graph is empty.");
+    return {
+      title: str(s.title),
+      titles: { x: str(s.titles && s.titles.x), y: str(s.titles && s.titles.y) },
+      columns: columns, data: data, labelType: s.labelType === "auto" ? "auto" : "string"
+    };
+  }
+
+  function setStatus(msg, isError) {
+    $("status").textContent = msg;
+    $("status").classList.toggle("error", !!isError);
+  }
+  function showError(msg) { $("error").textContent = msg; }
+})();
+</script>
+</body>
+</html>
