@@ -99,7 +99,7 @@ function loadPdfScript(seed, options) {
   const script = fs.readFileSync(path.join(__dirname, "..", ".build", "document-script.js"), "utf8");
   const registry = JSON.parse(/export const REGISTRY = (.*);\n/.exec(fs.readFileSync(path.join(__dirname, "..", ".build", "site-data.js"), "utf8"))[1]);
   let api = null;
-  const echoes = { count: 0 };
+  const echoes = { count: 0 }, randomCounter = { calls: 0 };
   const acrobat = createAcrobat({
     known: new Set(Object.keys(registry.fields)),
     // As the file opens: each operation's first layout showing. Acrobat does not save layer
@@ -114,10 +114,15 @@ function loadPdfScript(seed, options) {
   });
   // The fields as the build drew them: shown and empty, badges hidden, switches off, notes
   // and the status line holding their built-in text.
+  const drawn = JSON.parse(fs.readFileSync(path.join(__dirname, "..", ".build", "drawn-fields.json"), "utf8"));
   const builtStatus = JSON.parse(/BT_pristine = BT_doc\.getField\('p0\.status'\)\.value === ("(?:[^"\\]|\\.)*")/.exec(script)[1]);
   Object.keys(registry.fields).forEach(name => {
     const spec = registry.fields[name], target = acrobat.field(name);
-    if (spec.k === "badge" || spec.h) target.display = acrobat.display.hidden;
+    if (!drawn[name]) throw new Error(name + " is not in the PDF");
+    if (drawn[name].hidden) target.display = acrobat.display.hidden;
+    if (["status", "note", "label", "badge", "select", "plot"].indexOf(spec.k) < 0) target.readonly = drawn[name].readonly;
+    if (spec.k === "badge") target._value = "Done!";
+    if (spec.k === "button") target.caption = spec.cap;
     if (spec.k === "check") target._value = "Off";
     if (spec.v !== undefined) target._value = spec.v;
     if (spec.k === "status") target._value = options.saved ? "Ready" : builtStatus;
@@ -126,16 +131,19 @@ function loadPdfScript(seed, options) {
   const sandbox = { app: acrobat.app, display: acrobat.display, console: acrobat.console, color: {}, util: {} };
   const context = vm.createContext(sandbox);
   stripToES5(context);
+  // Before the built-ins are locked, or the seeded generator would not take effect.
+  vm.runInContext("Math.random = __random;", Object.assign(context, { __random: seededRandom(seed || 777, randomCounter) }));
   if (process.env.BT_LOCK_BUILTINS !== "0") lockBuiltIns(context);
-  vm.runInContext("Math.random = __random;", Object.assign(context, { __random: seededRandom(seed || 777) }));
   // Acrobat runs document scripts with `this` bound to the Doc.
   Object.defineProperty(context, "getField", { value: acrobat.doc.getField });
   Object.defineProperty(context, "getOCGs", { value: acrobat.doc.getOCGs });
   Object.defineProperty(context, "pageNum", { get: () => acrobat.doc.pageNum, set: value => { acrobat.doc.pageNum = value; } });
   const started = Date.now();
   vm.runInContext(script, context, { filename: "document-script.js" });
+  // options.early: leave the program not yet started, as when something is clicked at once.
+  if (!options.early) vm.runInContext("BT_start()", context);
   const bootMs = Date.now() - started;
-  api = vm.runInContext("({ commit: BT_commit, toggle: BT_toggle, press: BT_press, page: BT_page, nav: BT_nav, key: BT_key, bridge: BT1101 })", context);
+  api = vm.runInContext("({ commit: BT_commit, toggle: BT_toggle, press: BT_press, page: BT_page, nav: BT_nav, key: BT_key, get bridge() { return BT1101; } })", context);
 
   // Delivers events like Acrobat: Validate for text/combo, Mouse Up for buttons and checkboxes,
   // then Page Open for any page the script navigated to.
@@ -172,6 +180,7 @@ function loadPdfScript(seed, options) {
     current() { return api.bridge.currentPage(); },
     // Which layouts Acrobat is displaying on the page in view: exactly one for a layered page.
     showing() { return registry.pages.map((page, index) => index).filter(index => registry.pages[index].phys === acrobat.doc.pageNum && (!registry.pages[index].layer || acrobat.layers.some(layer => layer.name === registry.pages[index].layer && layer.state))); },
+    randomCalls() { return randomCounter.calls; },
     errors() { return api.bridge ? api.bridge.errors.slice() : ["bridge did not start"]; }
   };
   return session;

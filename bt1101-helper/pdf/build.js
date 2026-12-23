@@ -11,10 +11,10 @@ const fs = require("fs");
 const path = require("path");
 const { pathToFileURL } = require("url");
 const esbuild = require("esbuild");
-const babel = require("@babel/core");
 const acorn = require("acorn");
 const { extractWebsite, writeAppModule } = require("./src/extract.js");
 const { buildPdf, labelFields } = require("./src/pdfwriter.js");
+const { lowerToES5 } = require("./src/lowering.js");
 const { loadWebsiteFonts, drawableCodePoints } = require("./src/fonts.js");
 
 const ROOT = __dirname;
@@ -29,7 +29,7 @@ const OUTPUT = OUT_ARG ? path.resolve(ROOT, "..", OUT_ARG) : path.join(ROOT, "..
 const APPEND_SCRIPT = (process.argv.find(arg => arg.startsWith("--append-script=")) || "").slice(16);
 const BROWSERS = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Google/Chrome/Application/chrome.exe", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "/usr/bin/google-chrome", "/usr/bin/chromium"];
 const VIEWPORT_WIDTH = 1280;
-const NO_SCRIPT_MESSAGE = "JavaScript is not running. Open this file in Adobe Acrobat Reader on a computer, with JavaScript enabled.";
+const NO_SCRIPT_MESSAGE = "Starting. If this message stays, JavaScript is not running: open this file in Adobe Acrobat Reader on a computer, with JavaScript enabled.";
 
 function parseVersion(value) {
   const match = String(value || "").trim().match(/^v?(\d{2})(\d{2})(\d{2})_(\d{2})(\d{2})h?$/i);
@@ -111,6 +111,79 @@ function startingState(lib, boot, refs, registry, plan, pageIndex, mainIndex) {
   }
   return bridge.appliedState();
 }
+// Draws every layout as the website has it when first shown (see startingState), and notes
+// that in the registry, so that a first visit has little left to change: each change costs
+// Acrobat a few milliseconds.
+function drawStartingStates(pages, registry, palette, stateOf) {
+  const colour = name => (palette[name] ? { r: palette[name][0], g: palette[name][1], b: palette[name][2], a: 1 } : null);
+  const inColour = (field, name) => { if (colour(name)) field.text = Object.assign({}, field.text, { colour: colour(name) }); };
+  let hidden = 0, filled = 0, stateful = 0;
+  // The website picks its answer options at random. The same picks on every build make
+  // builds repeatable; the finished PDF makes its own each time it is opened.
+  const random = Math.random;
+  let seed = 1101;
+  Math.random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
+  const states = [];
+  try { pages.forEach((page, pageIndex) => states.push(stateOf(pageIndex))); } finally { Math.random = random; }
+  pages.forEach((page, pageIndex) => {
+    const state = states[pageIndex];
+    page.fields.forEach(field => {
+      const set = state[field.name], spec = registry.fields[field.name];
+      if (field.k === "badge") { field.value = "Done!"; field.paint = colour("badge"); inColour(field, "badgeText"); return; }
+      if (!set || !spec || field.k === "status" || field.k === "clip") return;
+      if (set.visible === false) { field.hidden = true; spec.h = 1; hidden++; return; }
+      const mode = set.state;
+      // The same colours the program itself gives these states (syncField in src/bridge.js).
+      if (mode && mode !== "normal") {
+        spec.st = mode; stateful++;
+        if (mode === "disabled") {
+          if (field.k !== "select") field.locked = true;
+          if (field.k === "button" || field.k === "select") inColour(field, "muted");
+          if (field.k !== "button") field.paint = colour("disabled");
+        } else field.paint = colour(mode === "invalid" ? "errorFill" : mode);
+      }
+      if ((field.k === "pick" || field.k === "check") && set.readonly) { spec.ro = 1; field.locked = true; }
+      if (set.size && spec.b) { spec.z = set.size; field.points = set.size; }
+      if (set.fill && (field.k === "out" || field.k === "cardbody") && set.fill !== JSON.stringify(spec.f ? ["RGB"].concat(spec.f) : ["T"])) {
+        const parts = JSON.parse(set.fill);
+        spec.fl = set.fill; field.paint = { r: parts[1], g: parts[2], b: parts[3], a: 1 };
+      }
+      if (DRAWN_WITH_TEXT.indexOf(field.k) < 0 || typeof set.value !== "string") return;
+      if (set.value === (field.k === "check" ? "Off" : "") && field.k !== "note") return;
+      field.value = set.value; spec.v = set.value; filled++;
+    });
+  });
+  console.log(`Starting state: ${hidden} fields drawn hidden, ${filled} with their text, ${stateful} greyed out or highlighted`);
+}
+// The layouts of one operation are layers of one page, and most of their fields are the
+// same thing in the same place. Those are made once and belong to every layer that has
+// them: Acrobat loads far fewer fields per page, and changing layout leaves them alone.
+function shareFields(pages, registry) {
+  const NAMES = { name: 1, pick: 1, d: 1, clip: 1, hover: 1 }, REFERENCES = { c: 1, d: 1, p: 1 };
+  const without = (object, keys) => JSON.stringify(object, Object.keys(object).filter(key => !keys[key]).sort().concat(["x", "y", "w", "h", "r", "g", "b", "a", "size", "weight", "colour", "spacing", "transform", "align", "text", "fill", "border"]));
+  let shared = 0;
+  const known = {};
+  pages.forEach((page, pageIndex) => {
+    if (!page.layer) return;
+    const entry = registry.pages[pageIndex], rename = {}, pool = known[page.phys] || (known[page.phys] = {});
+    const ordered = page.fields.filter(field => field.k !== "button" && field.k !== "pick").concat(page.fields.filter(field => field.k === "button" || field.k === "pick"));
+    const kept = [];
+    ordered.forEach(field => {
+      const spec = registry.fields[field.name];
+      ["c", "d"].forEach(key => { if (spec[key]) spec[key] = rename[spec[key]] || spec[key]; });
+      const id = without(field, NAMES) + without(spec, REFERENCES) + (spec.c || "") + (spec.d || "");
+      const twin = pool[id];
+      if (twin && twin.layouts.indexOf(pageIndex) < 0) { twin.layouts.push(pageIndex); rename[field.name] = twin.name; delete registry.fields[field.name]; shared++; return; }
+      field.layouts = [pageIndex]; pool[id] = field; kept.push(field);
+    });
+    // A dropdown and the button over it name each other; both are shared, or neither.
+    kept.forEach(field => { const spec = registry.fields[field.name]; if (spec.p && rename[spec.p]) spec.p = rename[spec.p]; });
+    page.fields = page.fields.filter(field => kept.indexOf(field) >= 0);
+    entry.fields = entry.fields.map(name => rename[name] || name);
+    if (entry.clip) entry.clip = rename[entry.clip] || entry.clip;
+  });
+  return shared;
+}
 const DRAWN_WITH_TEXT = ["text", "search", "select", "plot", "out", "cardbody", "note", "check"];
 
 // Icons the embedded font cannot draw are copied from the browser at 3x and stored as RGB.
@@ -131,7 +204,13 @@ async function captureAll(plan, explorations, layouts, version, drawable) {
   const executablePath = BROWSERS.find(file => fs.existsSync(file));
   if (!executablePath) throw new Error("Install Microsoft Edge or Google Chrome to capture the page layout.");
   const script = esbuild.buildSync({ entryPoints: [path.join(ROOT, "src", "capture-page.js")], bundle: true, format: "iife", globalName: "PDFCapture", write: false, target: "es2020", logLevel: "error" }).outputFiles[0].text;
-  const browser = await puppeteer.launch({ executablePath, headless: true, args: ["--no-first-run", "--disable-extensions", "--force-color-profile=srgb"] });
+  // The first installed browser that starts (an Edge update can leave it refusing to).
+  let browser = null;
+  for (const file of BROWSERS.filter(name => fs.existsSync(name))) {
+    try { browser = await puppeteer.launch({ executablePath: file, headless: true, args: ["--no-first-run", "--disable-extensions", "--force-color-profile=srgb"] }); break; }
+    catch (error) { console.log(`${path.basename(file)} did not start; trying the next browser`); }
+  }
+  if (!browser) throw new Error("No installed browser could be started");
   const captures = [];
   try {
     for (const entry of plan) {
@@ -190,69 +269,24 @@ async function captureAll(plan, explorations, layouts, version, drawable) {
   return captures;
 }
 
-// Polyfills that replace a whole built-in constructor (RegExp, Number, Error, typed arrays).
-// The website uses none of the features they add, and Acrobat may refuse the replacement.
-const REPLACES_CONSTRUCTORS = ["es.regexp.constructor", "es.regexp.dot-all", "es.regexp.sticky", "es.regexp.flags", "es.number.constructor", "es.error.cause", /^es\.typed-array\./, /^es\.array-buffer\./, /^esnext\./];
-// Polyfills that wrap a method every ES5 engine already has, to add behaviour the website
-// never uses (Symbol.replace/split matchers, species, isConcatSpreadable, well-formed JSON).
-// Each call would run through slow wrapper code; the engine's own method is used instead.
-// Polyfills that add a missing method (includes, padStart, Map, Promise …) are kept.
-const WRAPS_NATIVE_METHODS = [
-  "es.array.concat", "es.array.filter", "es.array.map", "es.array.slice", "es.array.splice", "es.array.join", "es.array.push", "es.array.sort",
-  "es.function.name", "es.json.parse", "es.json.stringify", "es.number.to-fixed", "es.object.freeze", "es.object.get-own-property-descriptor",
-  "es.object.get-own-property-names", "es.object.keys", "es.object.to-string", "es.object.get-prototype-of", "es.reflect.construct",
-  "es.regexp.exec", "es.regexp.test", "es.regexp.to-string", "es.string.match", "es.string.replace", "es.string.search", "es.string.split", "es.string.trim",
-  "es.symbol.to-primitive", "es.date.to-primitive", /^es\.iterator\./, /^es\.set\..*\.v2$/, /^es\.(weak-)?map\.get-or-insert/
-];
-
+// Compiles the program for Acrobat: bundle it with the built-ins Acrobat lacks
+// (src/polyfills.js), lower it to ES5 (src/lowering.js), and prove that it parses as ES5.
 function transpileForAcrobat(entryPath) {
-  // Bundle modern sources, lower them to ES5 with core-js polyfills, bundle the
-  // polyfills, lower esbuild's own helpers, then prove the result parses as ES5.
-  const modern = esbuild.buildSync({ entryPoints: [entryPath], bundle: true, format: "iife", globalName: "BT_LIB", write: false, target: "es2020", charset: "utf8", logLevel: "error" }).outputFiles[0].text;
-  const lowered = babel.transformSync(modern, {
-    babelrc: false, configFile: false, sourceType: "script", compact: false, comments: false,
-    presets: [["@babel/preset-env", { targets: { ie: "11" }, useBuiltIns: "usage", corejs: "3.51", exclude: ["web.dom-collections.iterator", "web.dom-collections.for-each", "transform-typeof-symbol", ...REPLACES_CONSTRUCTORS, ...WRAPS_NATIVE_METHODS] }]]
-  }).code;
-  fs.writeFileSync(path.join(BUILD, "acrobat-lowered.js"), lowered + "\nmodule.exports = BT_LIB;\n");
-  const withPolyfills = esbuild.buildSync({ entryPoints: [path.join(BUILD, "acrobat-lowered.js")], bundle: true, format: "iife", globalName: "BT_LIB", write: false, platform: "neutral", mainFields: ["main"], charset: "utf8", logLevel: "error" }).outputFiles[0].text;
-  // The second pass sees core-js too; rewriting its typeof checks breaks the Symbol polyfill.
-  const lowered2 = babel.transformSync(withPolyfills, { babelrc: false, configFile: false, sourceType: "script", compact: false, comments: false, presets: [["@babel/preset-env", { targets: { ie: "11" }, useBuiltIns: false, exclude: ["transform-typeof-symbol"] }]] }).code;
-  const readable = tolerateReadOnlyBuiltIns(lowered2);
+  const modern = esbuild.buildSync({ entryPoints: [entryPath], inject: [path.join(ROOT, "src", "polyfills.js")], bundle: true, format: "iife", globalName: "BT_LIB", write: false, target: "es2020", charset: "utf8", logLevel: "error" }).outputFiles[0].text;
+  // One function around everything, so that nothing is looked up on the global object.
+  const readable = "var BT_LIB = function () {\n  var BT_toList, BT_spread, BT_Promise;\n" + lowerToES5(modern) + "\n  return BT_LIB;\n}();\n";
   acorn.parse(readable, { ecmaVersion: 5, sourceType: "script" });
-  // Acrobat spends most of its start-up reading the program, so it is given the program
-  // without spacing, comments or long local names. The readable copy is kept for debugging.
+  // Acrobat is given the program without spacing, comments or long local names. The
+  // readable copy is kept for debugging.
   fs.writeFileSync(path.join(BUILD, "acrobat-readable.js"), readable);
   const final = esbuild.transformSync(readable, { minify: true, target: "es5", charset: "ascii", legalComments: "none" }).code;
   acorn.parse(final, { ecmaVersion: 5, sourceType: "script" });
   return final;
 }
 
-// Acrobat makes some built-ins read-only (Function.prototype.toString, at least), and
-// core-js's strict-mode code throws when it tries to replace them. Where a replacement is
-// refused, keep Acrobat's own built-in and carry on; adding missing methods is unaffected.
-function tolerateReadOnlyBuiltIns(code) {
-  const replace = (pattern, replacement, description) => {
-    if (!pattern.test(code)) throw new Error("core-js layout changed; cannot patch " + description);
-    code = code.replace(pattern, replacement);
-  };
-  code = code.replace(/^(\s*)(\w+Prototype\.constructor = \w+;)$/gm, "$1try { $2 } catch (readOnly) {}");
-  replace(/(Function\.prototype\.toString = makeBuiltIn\(function toString\(\) \{[\s\S]*?\}, "toString"\);)/,
-    "try { $1 } catch (readOnly) {}", "Function.prototype.toString");
-  replace(/("node_modules\/core-js\/internals\/define-built-in\.js": function [\w$]+\(exports, module\) \{[\s\S]*?)module\.exports = function \(O, key, value, options\) \{([\s\S]*?\n\s*return O;\n\s*\};)/,
-    "$1var defineBuiltInStrict = function (O, key, value, options) {$2\n      module.exports = function (O, key, value, options) { try { return defineBuiltInStrict(O, key, value, options); } catch (readOnly) { return O; } };",
-    "define-built-in");
-  // Load each polyfill on its own: one Acrobat refuses is skipped (and logged), keeping
-  // Acrobat's native version, instead of stopping the whole program from loading.
-  const before = code;
-  code = code.replace(/^(\s*)(require_(?:es|esnext|web)_[\w$]+\(\);)$/gm, "$1try { $2 } catch (polyfillError) { BT_polyfillErrors.push(String(polyfillError)); }");
-  if (code === before) throw new Error("core-js layout changed; cannot guard polyfill loading");
-  return code;
-}
-
-// Acrobat has no queueMicrotask or setTimeout. core-js's Promise looks for both on the
-// global object, so they must exist before the polyfills load; both feed BT_tasks.
+// Acrobat has no queueMicrotask or setTimeout; both feed BT_tasks, which src/env.js runs.
 const PRELUDE = [
-  "var BT_tasks = { micro: [], timers: [], seq: 0, now: 0 }, BT_polyfillErrors = [];",
+  "var BT_tasks = { micro: [], timers: [], seq: 0, now: 0 };",
   "(function (g) {",
   "  g.queueMicrotask = function (callback) { BT_tasks.micro.push(callback); };",
   "  if (typeof g.setTimeout !== 'function') {",
@@ -266,12 +300,11 @@ const PRELUDE = [
 // means the document script never ran (the page actions then say JavaScript is blocked).
 const statusScript = pageCount => [
   "var BT_doc = this, BT_loadStarted = Date.now(), BT_pristine = false;",
-  // A file saved after use holds the fields as they were left, not as the build drew them.
-  "try { BT_pristine = BT_doc.getField('p0.status').value === " + JSON.stringify(NO_SCRIPT_MESSAGE) + "; } catch (ignored) {}",
   // Only the first page can be in view while the program loads; the others report through
   // their page-open action if it failed.
   "function BT_status(text, all) { for (var i = 0; i < (all ? " + pageCount + " : 1); i++) { try { var f = BT_doc.getField('p' + i + '.status'); if (f) f.value = text; } catch (ignored) {} } }",
-  "BT_status('Starting BT1101 Prose Lab…');",
+  // Nothing is written while the file opens: the first field a script changes costs Acrobat
+  // 0.3 to 1.1 s (it starts its text engine), which would hold back the first page.
   "var BT_loadError = null;"
 ].join("\n");
 const pageOpenScript = page => `if (typeof BT_page === 'function') BT_page(${page}); else { try { this.getField('p${page}.status').value = 'The document script did not run. Check Preferences > JavaScript > Enable Acrobat JavaScript, and that the file is not open in Protected View.'; } catch (e) {} }`;
@@ -284,40 +317,54 @@ const LIVE_PAUSE_MS = 300;
 const RESTORE_HIGHLIGHT = "try { if (typeof BT_highlight === 'boolean') app.runtimeHighlight = BT_highlight; } catch (ignored) {}";
 const GLUE = [
   "var BT1101 = null, BT_message = '', BT_highlight = null;",
-  "function BT_commit(e) { BT_livePending = null; if (BT1101) BT1101.commit(e.target.name, e.value, e); }",
+  // The program starts just after the first page has appeared, or when something is used
+  // before then. Looking up the first field, starting the website and Acrobat's first text
+  // change take about a second together; none of it may hold back opening the file.
+  "var BT_startTimer = null, BT_started = false;",
+  "function BT_start() {",
+  "  if (BT_started) return; BT_started = true;",
+  // A file saved after use holds the fields as they were left, not as the build drew them.
+  "  try { BT_pristine = BT_doc.getField('p0.status').value === " + JSON.stringify(NO_SCRIPT_MESSAGE) + "; } catch (ignored) {}",
+  "  if (BT_loadError || typeof BT_LIB === 'undefined') BT_message = 'Could not load: ' + BT_describe(BT_loadError);",
+  "  else { try { BT1101 = BT_LIB.boot({ doc: BT_doc, app: app, display: display, console: console, pristine: BT_pristine }); } catch (error) { BT_message = 'Could not start: ' + BT_describe(error); } }",
+  "  if (BT_message) { BT_status(BT_message, true); try { console.println(BT_message); app.alert('BT1101 Prose Lab ' + BT_message); } catch (ignored) {} }",
+  "  else { try { BT_idleTimer = app.setTimeOut('BT_idle()', 1500); } catch (ignored) {} }",
+  "}",
+  "function BT_commit(e) { BT_start(); BT_livePending = null; if (BT1101) BT1101.commit(e.target.name, e.value, e); }",
   // A keystroke in a text box: work out the text as it will be, and once typing pauses let
   // the website see it. Leaving the box commits it as before.
   "var BT_liveTimer = null, BT_livePending = null;",
   "function BT_key(e) {",
-  "  if (!BT1101 || e.willCommit) return;",
+  "  if (e.willCommit) return; BT_start(); if (!BT1101) return;",
   "  var text = String(e.value), from = e.selStart, to = e.selEnd;",
   "  if (!(from >= 0)) from = text.length; if (!(to >= from)) to = from;",
   "  BT_livePending = { name: e.target.name, value: text.substring(0, from) + e.change + text.substring(to) };",
   "  try { if (BT_liveTimer) app.clearTimeOut(BT_liveTimer); BT_liveTimer = app.setTimeOut('BT_live()', " + LIVE_PAUSE_MS + "); } catch (ignored) {}",
   "}",
   "function BT_live() { BT_liveTimer = null; var p = BT_livePending; BT_livePending = null; if (BT1101 && p) BT1101.live(p.name, p.value); }",
-  "function BT_toggle(e) { if (BT1101) BT1101.toggle(e.target.name, e.target.value !== 'Off'); }",
-  "function BT_press(e) { if (BT1101) BT1101.press(e.target.name); }",
+  "function BT_toggle(e) { BT_start(); if (BT1101) BT1101.toggle(e.target.name, e.target.value !== 'Off'); }",
+  "function BT_press(e) { BT_start(); if (BT1101) BT1101.press(e.target.name); }",
   "var BT_pendingPage = null, BT_pageTimer = null;",
-  "function BT_pageNow() { BT_pageTimer = null; var n = BT_pendingPage; BT_pendingPage = null; if (BT1101 && n !== null) BT1101.pageOpen(n); }",
+  "function BT_pageNow() { BT_start(); BT_pageTimer = null; var n = BT_pendingPage; BT_pendingPage = null; if (BT1101 && n !== null) BT1101.pageOpen(n); }",
   "function BT_page(n) {",
-  "  if (!BT1101) { if (BT_message) BT_status(BT_message, true); return; }",
+  "  if (BT_started && !BT1101) return;",
   "  BT_pendingPage = n;",
   "  try { if (BT_pageTimer) app.clearTimeOut(BT_pageTimer); BT_pageTimer = app.setTimeOut('BT_pageNow()', " + PAGE_SETTLE_MS + "); }",
   "  catch (error) { BT_pageNow(); }",
   "}",
   // Sidebar entries: the operation opens and its page is filled in before the page is shown.
-  "function BT_nav(n) { if (!BT1101) { BT_doc.pageNum = n; if (BT_message) BT_status(BT_message, true); return; } BT_pendingPage = null; BT1101.navigate(n); }",
+  // (Before the program has started, the page as drawn is right: show it, then start.)
+  "function BT_nav(n) { if (!BT1101) { BT_doc.pageNum = n; BT_page(n); return; } BT_pendingPage = null; BT1101.navigate(n); }",
   // Shortly after loading, while nothing else is happening, the other pages' status lines
   // are filled in. (Acrobat discards a timer whose handle is not kept.)
   "var BT_idleTimer = null;",
-  "function BT_idle() { BT_idleTimer = null; if (BT1101) BT1101.idle(); }",
+  "function BT_idle() { BT_idleTimer = null; if (BT1101) BT1101.idle(); BT_warm(); }",
+  // The first symbol Acrobat lacks in a font costs it about 0.1 s, while it finds a
+  // substitute. Meet the usual ones now rather than in the middle of an answer.
+  "function BT_warm() { for (var i = 0; i < 2; i++) { try { var f = BT_doc.getField('warm' + i); f.value = '\u2264\u2265\u2260\u2212\u03b2\u03bc\u03c3\u2080\u2081\u2208\u2192'; f.value = ''; } catch (ignored) {} } }",
   "function BT_describe(error) { return String(error) + (error && error.lineNumber ? ' (line ' + error.lineNumber + ')' : ''); }",
-  "if (BT_loadError || typeof BT_LIB === 'undefined') BT_message = 'Could not load: ' + BT_describe(BT_loadError);",
-  "else { try { BT1101 = BT_LIB.boot({ doc: this, app: app, display: display, console: console, pristine: BT_pristine }); } catch (error) { BT_message = 'Could not start: ' + BT_describe(error); } }",
-  "if (BT_polyfillErrors.length) { try { console.println('BT1101: ' + BT_polyfillErrors.length + ' polyfill(s) skipped: ' + BT_polyfillErrors.join(' | ')); } catch (ignored) {} }",
-  "if (BT_message) { BT_status(BT_message, true); try { console.println(BT_message); app.alert('BT1101 Prose Lab ' + BT_message); } catch (ignored) {} }",
-  "else { try { BT_highlight = app.runtimeHighlight; app.runtimeHighlight = false; } catch (ignored) {} try { BT_idleTimer = app.setTimeOut('BT_idle()', 400); } catch (ignored) {} }"
+  "try { BT_highlight = app.runtimeHighlight; app.runtimeHighlight = false; } catch (ignored) {}",
+  "try { BT_startTimer = app.setTimeOut('BT_start()', 40); } catch (error) { BT_start(); }"
 ].join("\n");
 
 const colourList = colour => (colour && colour.a !== 0 ? [colour.r, colour.g, colour.b].map(value => Math.round(value * 1000) / 1000) : null);
@@ -441,20 +488,9 @@ async function main() {
       registry.pages[pageIndex].fields.push(label.name);
     });
   });
-  // Draw every layout as the website has it when first shown (see startingState).
-  let drawnHidden = 0, drawnFilled = 0;
-  pages.forEach((page, pageIndex) => {
-    const state = startingState(lib, boot, refs, registry, plan, pageIndex, pageOfOperation[plan[pageIndex].operation.id]);
-    page.fields.forEach(field => {
-      const set = state[field.name], spec = registry.fields[field.name];
-      if (!set || !spec || field.k === "status" || field.k === "clip" || field.k === "badge") return;
-      if (set.visible === false) { field.hidden = true; spec.h = 1; drawnHidden++; return; }
-      if (DRAWN_WITH_TEXT.indexOf(field.k) < 0 || typeof set.value !== "string") return;
-      if (set.value === (field.k === "check" ? "Off" : "") && field.k !== "note") return;
-      field.value = set.value; spec.v = set.value; drawnFilled++;
-    });
-  });
-  console.log(`Starting state: ${drawnHidden} fields drawn hidden, ${drawnFilled} drawn with their text`);
+  const shared = shareFields(pages, registry);
+  console.log(`${shared} fields shared between layouts of the same operation`);
+  drawStartingStates(pages, registry, captures[0].palette, pageIndex => startingState(lib, boot, refs, registry, plan, pageIndex, pageOfOperation[plan[pageIndex].operation.id]));
   const outline = operations.map(operation => ({ title: operation.title, page: pageOfOperation[operation.id] }));
   const assemble = scripts => buildPdf({
     pages, fonts, scripts, outline, pageOfOperation, closeScript: RESTORE_HIGHLIGHT, palette: captures[0].palette,
@@ -477,8 +513,16 @@ ${APPEND_SCRIPT ? fs.readFileSync(path.resolve(APPEND_SCRIPT), "utf8") : ""}
 `.replace(/[^\x00-\x7e]/g, char => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"));
   if (/[^\x09\x0a\x0d\x20-\x7e]/.test(docScript)) throw new Error("The document script must be plain ASCII for Acrobat.");
   acorn.parse(docScript, { ecmaVersion: 5, sourceType: "script" });
-  fs.writeFileSync(path.join(BUILD, "document-script.js"), docScript);
+  // The tests run this copy; a benchmark build must not take its place.
+  if (!APPEND_SCRIPT) fs.writeFileSync(path.join(BUILD, "document-script.js"), docScript);
   const pdf = assemble([{ name: "BT1101 Prose Lab", code: docScript }]);
+  // How each field stands in the finished file, read back from it for the tests' Acrobat.
+  const drawn = {};
+  for (const [, flags, rest] of pdf.toString("latin1").matchAll(/\/Subtype \/Widget \/F (\d+)([^\n]*)/g)) {
+    const name = /\/T \((p\d+\.[a-z]+\d*)\)/.exec(rest), kind = /\/Ff (\d+)/.exec(rest);
+    if (name) drawn[name[1]] = { hidden: Boolean(Number(flags) & 2), readonly: Boolean(kind && Number(kind[1]) & 1) };
+  }
+  fs.writeFileSync(path.join(BUILD, "drawn-fields.json"), JSON.stringify(drawn));
   // Acrobat locks a PDF it has open; write a second copy rather than lose the build.
   let written = OUTPUT;
   try { fs.writeFileSync(OUTPUT, pdf); }

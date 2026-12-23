@@ -316,6 +316,16 @@ function buildPdf(spec) {
     sheet.height = Math.max(sheet.height, page.height);
   });
   const pageIds = sheets.map(() => document.reserve());
+  // A field that several layouts share belongs to all their layers and shows with any of them.
+  const memberships = {};
+  const layerOf = (field, page, pageIndex) => {
+    const layouts = field.layouts || [pageIndex];
+    if (!page.layer || layouts.length === spec.pages.filter(other => other.phys === page.phys).length) return "";
+    if (layouts.length === 1) return ` /OC ${layerIds[layouts[0]]} 0 R`;
+    const key = layouts.join(",");
+    if (!memberships[key]) memberships[key] = document.add(`<< /Type /OCMD /OCGs [${layouts.map(index => layerIds[index] + " 0 R").join(" ")}] /P /AnyOn >>`);
+    return ` /OC ${memberships[key]} 0 R`;
+  };
   const layerIds = spec.pages.map(page => (page.layer ? document.add(`<< /Type /OCG /Name ${literal(page.layer)} >>`) : null));
   const fieldIds = [];
   // Each distinct icon is stored once and reused (the sidebar's icon is on every page).
@@ -332,7 +342,6 @@ function buildPdf(spec) {
   spec.pages.forEach((page, pageIndex) => {
     const sheet = sheets[page.phys], pageId = pageIds[page.phys];
     const H = sheet.height * PX;
-    const oc = page.layer ? ` /OC ${layerIds[pageIndex]} 0 R` : "";
     const background = page.background || { r: 1, g: 1, b: 1 };
     const annots = sheet.annots;
     const pageIcons = Array.from(new Set((page.icons || []).filter(icon => icon.image).map(icon => icon.image.key)));
@@ -357,6 +366,7 @@ function buildPdf(spec) {
       annots.push(id);
     });
     page.fields.forEach(field => {
+      const oc = layerOf(field, page, pageIndex), locked = field.locked ? FLAGS.readOnly : 0;
       // Text fields pad their content by about 2pt a side; widen read-only text to match the browser.
       const pad = field.k === "note" || field.k === "label" ? 8 : 0;
       let r = { x: field.rect.x - pad / 2, y: field.rect.y, w: field.rect.w + pad, h: field.rect.h };
@@ -371,7 +381,7 @@ function buildPdf(spec) {
       const rect = `[${num(r.x * PX)} ${num(H - (r.y + r.h) * PX)} ${num((r.x + r.w) * PX)} ${num(H - r.y * PX)}]`;
       const text = field.text || {};
       const size = Math.max(6, (text.size || 13) * PX);
-      const fieldSize = num(Math.max(6, size * FIELD_SCALE));
+      const fieldSize = num(field.points || Math.max(6, size * FIELD_SCALE));
       const textColour = flatten(text.colour, background) || [0.12, 0.12, 0.12];
       const flagsF = field.k === "badge" || field.hidden ? ANNOT_PRINT | ANNOT_HIDDEN : ANNOT_PRINT;
       const startsOn = field.k === "check" && field.value === "Yes" ? "Yes" : "Off";
@@ -379,39 +389,40 @@ function buildPdf(spec) {
       const font = fontKey(text.weight || 400);
       const daFont = fontKey(text.weight || 400) + "F";
       // A field drawn over its own captured box needs no widget background or border.
-      const fill = field.backdrop ? null : flatten(field.fill, background), border = field.backdrop || !field.borderWidth ? null : flatten(field.border, background);
+      // (field.paint is the colour of the state it starts in, such as greyed out.)
+      const fill = field.paint ? flatten(field.paint, background) : field.backdrop ? null : flatten(field.fill, background), border = field.backdrop || !field.borderWidth ? null : flatten(field.border, background);
       const mk = `/MK << ${fill ? `/BG [${rgb(fill)}] ` : ""}${border ? `/BC [${rgb(border)}] ` : ""}>> /BS << /W ${border ? num(Math.max(0.75, field.borderWidth * PX)) : 0} /S /S >>`;
       let body;
       if (field.k === "button") {
-        const appearance = buttonAppearance(document, fonts, field, r.w * PX, r.h * PX, background);
+        const appearance = buttonAppearance(document, fonts, field.paint ? Object.assign({}, field, { fill: field.paint }) : field, r.w * PX, r.h * PX, background);
         const hover = field.hoverStyle;
         const rollover = hover ? buttonAppearance(document, fonts, Object.assign({}, field, { fill: hover.fill || field.fill, border: hover.border || field.border, borderWidth: field.borderWidth || (hover.border ? 1 : 0), text: Object.assign({}, field.text, { colour: hover.text || (field.text || {}).colour }) }), r.w * PX, r.h * PX, background) : null;
-        body = `<< ${common} /FT /Btn /Ff ${FLAGS.pushButton} /H /P /DA (/${fontKey(text.weight || 700)}F ${fieldSize} Tf ${rgb(textColour)} rg) /MK << /CA ${textString(field.caption || "")} ${fill ? `/BG [${rgb(fill)}] ` : ""}${border ? `/BC [${rgb(border)}]` : ""} >> /BS << /W ${border ? 0.75 : 0} /S /S >> /AP << /N ${appearance} 0 R${rollover ? ` /R ${rollover} 0 R` : ""} >> /A ${jsAction(document, "BT_press(event);")} >>`;
+        body = `<< ${common} /FT /Btn /Ff ${FLAGS.pushButton | locked} /H /P /DA (/${fontKey(text.weight || 700)}F ${fieldSize} Tf ${rgb(textColour)} rg) /MK << /CA ${textString((field.caption || "").replace(/\u2212/g, "\u2013"))} ${fill ? `/BG [${rgb(fill)}] ` : ""}${border ? `/BC [${rgb(border)}]` : ""} >> /BS << /W ${border ? 0.75 : 0} /S /S >> /AP << /N ${appearance} 0 R${rollover ? ` /R ${rollover} 0 R` : ""} >> /A ${jsAction(document, "BT_press(event);")} >>`;
       } else if (field.k === "check") {
         if (!field.switch) {
           const side = Math.min(r.w, r.h) * PX, x0 = r.x * PX, y0 = H - (r.y + r.h) * PX + (r.h * PX - side) / 2;
           const box = checkAppearances(document, side, paint("accent"));
-          body = `<< /Type /Annot /Subtype /Widget /F ${flagsF}${oc} /P ${pageId} 0 R /Rect [${num(x0)} ${num(y0)} ${num(x0 + side)} ${num(y0 + side)}] /T ${literal(field.name)} /FT /Btn /V /${startsOn} /AS /${startsOn} /DA (/ZaDb 0 Tf 0 g) /MK << /CA (4) /BG [1 1 1] /BC [0.5 0.53 0.55] >> /BS << /W 1 /S /S >> /AP << /N << /Yes ${box.on} 0 R /Off ${box.off} 0 R >> >> /A ${jsAction(document, "BT_toggle(event);")} >>`;
+          body = `<< /Type /Annot /Subtype /Widget /F ${flagsF}${oc} /P ${pageId} 0 R /Rect [${num(x0)} ${num(y0)} ${num(x0 + side)} ${num(y0 + side)}] /T ${literal(field.name)} /FT /Btn${locked ? ` /Ff ${locked}` : ""} /V /${startsOn} /AS /${startsOn} /DA (/ZaDb 0 Tf 0 g) /MK << /CA (4) /BG [1 1 1] /BC [0.5 0.53 0.55] >> /BS << /W 1 /S /S >> /AP << /N << /Yes ${box.on} 0 R /Off ${box.off} 0 R >> >> /A ${jsAction(document, "BT_toggle(event);")} >>`;
           const id = document.add(body); fieldIds.push(id); annots.push(id); return;
         }
         const appearance = switchAppearances(document, r.w * PX, r.h * PX);
-        body = `<< ${common} /FT /Btn /V /${startsOn} /AS /${startsOn} /DA (/ZaDb 0 Tf ${rgb(paint("accent"))} rg) /MK << /CA (4) /BG [${rgb(paint("panel"))}] /BC [${rgb(paint("trackBorder"))}] >> /BS << /W 0 >> /AP << /N << /Yes ${appearance.on} 0 R /Off ${appearance.off} 0 R >> >> /A ${jsAction(document, "BT_toggle(event);")} >>`;
+        body = `<< ${common} /FT /Btn${locked ? ` /Ff ${locked}` : ""} /V /${startsOn} /AS /${startsOn} /DA (/ZaDb 0 Tf ${rgb(paint("accent"))} rg) /MK << /CA (4) /BG [${rgb(paint("panel"))}] /BC [${rgb(paint("trackBorder"))}] >> /BS << /W 0 >> /AP << /N << /Yes ${appearance.on} 0 R /Off ${appearance.off} 0 R >> >> /A ${jsAction(document, "BT_toggle(event);")} >>`;
       } else if (field.k === "pick") {
         // Invisible button over the value box: a chevron, and a click opens the pop-up menu.
         const width = r.w * PX, height = r.h * PX, cx = width - 11, cy = height / 2;
         const chevron = document.stream(`/Type /XObject /Subtype /Form /BBox [0 0 ${num(width)} ${num(height)}]`, `q ${rgb(paint("muted"))} RG 1.1 w 1 J 1 j ${num(cx - 3.2)} ${num(cy + 1.6)} m ${num(cx)} ${num(cy - 1.6)} l ${num(cx + 3.2)} ${num(cy + 1.6)} l S Q`, false);
-        body = `<< ${common} /FT /Btn /Ff ${FLAGS.pushButton} /H /N /DA (/Helv 9 Tf 0 g) /MK << >> /BS << /W 0 >> /AP << /N ${chevron} 0 R >> /A ${jsAction(document, "BT_press(event);")} >>`;
+        body = `<< ${common} /FT /Btn /Ff ${FLAGS.pushButton | locked} /H /N /DA (/Helv 9 Tf 0 g) /MK << >> /BS << /W 0 >> /AP << /N ${chevron} 0 R >> /A ${jsAction(document, "BT_press(event);")} >>`;
       } else if (field.k === "select" || field.k === "plot") {
         // The value box shows the chosen option, left-aligned like the website's select.
         const appearance = fieldAppearance(document, fonts, { width: r.w * PX, height: r.h * PX, fill, border, borderWidth: field.borderWidth * PX, value: field.value, font, size, colour: textColour, align: 0, multiline: false });
         body = `<< ${common} /FT /Tx /Ff ${FLAGS.readOnly | FLAGS.doNotScroll | FLAGS.doNotSpellCheck} /Q 0 /DA (/${daFont} ${fieldSize} Tf ${rgb(textColour)} rg) ${mk} /AP << /N ${appearance} 0 R >>${field.value ? ` /V ${textString(field.value)}` : ""} >>`;
       } else {
-        const readOnly = ["status", "note", "label", "badge"].indexOf(field.k) >= 0;
+        const readOnly = ["status", "note", "label", "badge"].indexOf(field.k) >= 0 || Boolean(locked);
         const multiline = field.multiline || field.k === "clip" || (field.k === "note" && r.h > text.size * 1.9);
         const flags = (readOnly ? FLAGS.readOnly : 0) | (multiline ? FLAGS.multiline : 0) | FLAGS.doNotSpellCheck | (readOnly && !multiline ? FLAGS.doNotScroll : 0);
         const align = field.k === "badge" || text.align === "center" ? 1 : text.align === "right" ? 2 : 0;
         let style = mk, look = { fill, border, borderWidth: field.borderWidth * PX };
-        if (field.k === "badge") { style = `/MK << >> /BS << /W 0 >>`; look = {}; }
+        if (field.k === "badge") { style = `/MK << ${fill ? `/BG [${rgb(fill)}] ` : ""}>> /BS << /W 0 >>`; look = { fill }; }
         if (field.k === "clip") { style = `/MK << /BG [${rgb(paint("clipFill"))}] /BC [${rgb(paint("clipBorder"))}] >> /BS << /W 0.75 /S /D /D [2 2] >>`; look = { fill: paint("clipFill"), border: paint("clipBorder"), borderWidth: 0.75, dashed: true }; }
         if (field.k === "status") { style = `/MK << >> /BS << /W 0 >>`; look = {}; }
         const appearance = fieldAppearance(document, fonts, Object.assign({ width: r.w * PX, height: r.h * PX, value: field.value, placeholder: field.placeholder, font, size, colour: textColour, align, multiline }, look));
@@ -420,7 +431,7 @@ function buildPdf(spec) {
         const live = field.k === "text" && field.r !== "#inputText" ? ` /K ${jsAction(document, "BT_key(event);")}` : "";
         const action = field.k === "text" || field.k === "search" ? ` /AA << /V ${jsAction(document, "BT_commit(event);")}${live} >>` : "";
         const value = field.value ? ` /V ${textString(field.value)}` : "";
-        body = `<< ${common} /FT /Tx /Ff ${flags} /Q ${align} /DA (/${field.k === "badge" ? "SSPBF" : daFont} ${field.k === "label" ? num(size) : fieldSize} Tf ${rgb(field.k === "badge" ? [1, 1, 1] : textColour)} rg) ${style} /AP << /N ${appearance} 0 R >>${action}${value} >>`;
+        body = `<< ${common} /FT /Tx /Ff ${flags} /Q ${align} /DA (/${field.k === "badge" ? "SSPBF" : daFont} ${field.k === "label" ? num(size) : fieldSize} Tf ${rgb(textColour)} rg) ${style} /AP << /N ${appearance} 0 R >>${action}${value} >>`;
       }
       const id = document.add(body);
       fieldIds.push(id);
@@ -432,6 +443,13 @@ function buildPdf(spec) {
     pageIcons.forEach(key => { if (sheet.icons.indexOf(key) < 0) sheet.icons.push(key); });
     if (page.open) sheet.open = page.open;
     sheet.width = page.width;
+  });
+  // Two boxes beyond the edge of the first page, where nothing shows. The program writes the
+  // symbols Acrobat takes from a substitute font into them while idle (see BT_warm in build.js).
+  ["SSPF", "SSPBF"].forEach((font, index) => {
+    const id = document.add(`<< /Type /Annot /Subtype /Widget /F 4 /P ${pageIds[0]} 0 R /Rect [-90 -40 -10 -20] /T (warm${index}) /FT /Tx /Ff ${FLAGS.readOnly} /DA (/${font} 8 Tf 0 g) >>`);
+    fieldIds.push(id);
+    sheets[0].annots.push(id);
   });
   sheets.forEach((sheet, index) => {
     const openAction = sheet.open ? ` /AA << /O ${jsAction(document, sheet.open)} >>` : "";

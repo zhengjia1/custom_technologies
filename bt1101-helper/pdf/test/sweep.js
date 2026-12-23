@@ -131,7 +131,24 @@ function sweep(seed, options) {
   return { problems, report, bootMs: session.bootMs, alerts: session.acrobat.alerts };
 }
 
-module.exports = { sweep };
+// The program starts just after the page appears; whatever is used before then starts it.
+function earlyUse(seed) {
+  const problems = [];
+  const attempt = (label, use, check) => {
+    const session = loadPdfScript(seed, { early: true });
+    if (session.api.bridge) problems.push(`${label}: the program started while the file was opening`);
+    use(session);
+    if (!session.api.bridge) problems.push(`${label}: the program did not start`);
+    else { check(session); session.errors().forEach(error => problems.push(`${label}: ${error}`)); }
+  };
+  const field = (session, op, test) => session.fieldsOn(session.pageOf(op)).find(test);
+  attempt("sidebar click at once", session => session.nav(session.pageOf("glm")), session => { if (session.registry.pages[session.current()].op !== "glm" || session.acrobat.doc.pageNum !== session.registry.pages[session.current()].phys) problems.push("sidebar click at once: did not open the operation"); });
+  attempt("paste at once", session => session.type(field(session, "universal", item => item.spec.r === "#inputText").name, "Shapiro-Wilk normality test\ndata:  x\nW = 0.98, p-value = 0.41"), session => { if (!/fail to reject|not reject|insufficient|not enough|do not provide/i.test(field(session, "universal", item => item.spec.r === "#outputBody").value)) problems.push("paste at once: no interpretation"); });
+  attempt("button at once", session => session.click(field(session, "universal", item => item.spec.r === "#copyBtn").name), () => {});
+  return problems;
+}
+
+module.exports = { sweep, earlyUse };
 
 if (require.main === module) {
   const result = sweep(Number(process.argv[2]) || 31);

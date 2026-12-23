@@ -1,6 +1,11 @@
 // A small, synchronous DOM used to run the website's script inside Adobe Acrobat,
 // which has a JavaScript engine but no browser document. It implements only what
 // index.html uses: parsing, selectors, events, form controls and mutation records.
+//
+// Acrobat interprets every step (it has no JIT), and calling a function or a getter is among
+// the slowest things it does. So internal code here reads the underscored fields directly:
+//   _values  attributes by lower-case name, except data-* ones    _data     dataset (or null)
+//   _classes class tokens (null until read; use _classTokens())   _listeners by event type
 
 const VOID_TAGS = { area: 1, base: 1, br: 1, col: 1, embed: 1, hr: 1, img: 1, input: 1, link: 1, meta: 1, source: 1, track: 1, wbr: 1 };
 const RAW_TEXT_TAGS = { script: 1, style: 1 };
@@ -129,14 +134,15 @@ export class EventTarget {
     event.target = this;
     event._path = path;
     event._stop = false; event._stopNow = false;
-    for (let i = path.length - 1; i > 0 && !event._stop; i--) { event.eventPhase = 1; path[i]._invoke(event, 1); }
+    const type = event.type;
+    for (let i = path.length - 1; i > 0 && !event._stop; i--) if (path[i]._listeners && path[i]._listeners[type]) { event.eventPhase = 1; path[i]._invoke(event, 1); }
     if (!event._stop) {
       event.eventPhase = 2;
       // At the target, capturing listeners run before bubbling ones.
       this._invoke(event, 1);
       if (!event._stopNow) this._invoke(event, 3);
     }
-    if (event.bubbles) for (let i = 1; i < path.length && !event._stop; i++) { event.eventPhase = 3; path[i]._invoke(event, 3); }
+    if (event.bubbles) for (let i = 1; i < path.length && !event._stop; i++) if (path[i]._listeners && path[i]._listeners[type]) { event.eventPhase = 3; path[i]._invoke(event, 3); }
     event.eventPhase = 0;
     event.currentTarget = null;
     return !event.defaultPrevented;
@@ -220,24 +226,53 @@ export class Node extends EventTarget {
       this.childNodes.splice(index++, 0, inserted[i]);
     }
     if (inserted.length) {
+      if (this._optionsChanged) this._optionsChanged();
       const document = this.ownerDocument || this;
       if (document._ids && this.isConnected) for (let i = 0; i < inserted.length; i++) document._registerTree(inserted[i]);
       queueChildListRecord(this, inserted, []);
     }
     return inserted;
   }
-  appendChild(node) { this._insertNodes([node], null); return node; }
+  appendChild(node) {
+    // A new element or text node, by far the commonest case, needs none of the general steps.
+    if (node.nodeType === 11 || node.parentNode) { this._insertNodes([node], null); return node; }
+    node.parentNode = this;
+    this.childNodes.push(node);
+    if (this._optionsChanged) this._optionsChanged();
+    if (node.nodeType === 1) { const document = this.ownerDocument || this; if (document._ids && this.isConnected) document._registerTree(node); }
+    if (observers.length) queueChildListRecord(this, [node], []);
+    return node;
+  }
   insertBefore(node, reference) { this._insertNodes([node], reference || null); return node; }
   removeChild(node) {
     const index = this.childNodes.indexOf(node);
     if (index < 0) throw new Error("NotFoundError: node is not a child");
     this.childNodes.splice(index, 1);
     node.parentNode = null;
+    if (this._optionsChanged) this._optionsChanged();
     const document = this.ownerDocument || this;
-    if (node.nodeType === 1 && document._classIndex) document._indexEpoch++;
+    if (node.nodeType === 1) document._removals++;
     if (document._activeElement && node.contains(document._activeElement)) document._activeElement = null;
-    queueChildListRecord(this, [], [node]);
+    if (observers.length) queueChildListRecord(this, [], [node]);
     return node;
+  }
+  // Swaps all children for one new node (or none), reported as one change, as a browser does.
+  _replaceAll(node) {
+    const removed = this.childNodes, document = this.ownerDocument || this;
+    let elements = false;
+    for (let i = 0; i < removed.length; i++) { removed[i].parentNode = null; if (removed[i].nodeType === 1) elements = true; }
+    this.childNodes = [];
+    if (this._optionsChanged) this._optionsChanged();
+    if (elements) {
+      document._removals++;
+      if (document._activeElement && !document._activeElement.isConnected) document._activeElement = null;
+    }
+    const added = !node ? [] : node.nodeType === 11 ? node.childNodes : [node];
+    if (node && node.nodeType === 11) node.childNodes = [];
+    const connected = added.length > 0 && document._ids && this.isConnected;
+    for (let i = 0; i < added.length; i++) { added[i].parentNode = this; this.childNodes.push(added[i]); }
+    if (connected) for (let i = 0; i < added.length; i++) document._registerTree(added[i]);
+    if (observers.length && (added.length || removed.length)) queueChildListRecord(this, added, removed);
   }
   replaceChild(node, old) { this.insertBefore(node, old); this.removeChild(old); return old; }
   append() { this._insertNodes(Array.prototype.slice.call(arguments), null); }
@@ -251,30 +286,37 @@ export class Node extends EventTarget {
   get textContent() {
     if (this.nodeType === 3 || this.nodeType === 8) return this.data;
     if (this.nodeType === 9) return null;
-    let text = "";
-    const walk = node => { for (let i = 0; i < node.childNodes.length; i++) { const child = node.childNodes[i]; if (child.nodeType === 3) text += child.data; else if (child.nodeType === 1 || child.nodeType === 11) walk(child); } };
-    walk(this);
-    return text;
+    return textOf(this);
   }
   set textContent(value) {
     if (this.nodeType === 3 || this.nodeType === 8) { this.data = String(value); return; }
-    this.childNodes.slice().forEach(child => this.removeChild(child));
     const text = value === null || value === undefined ? "" : String(value);
-    if (text) this.appendChild((this.ownerDocument || this).createTextNode(text));
+    this._replaceAll(text ? new Text(this.ownerDocument || this, text) : null);
   }
+}
+function textOf(node) {
+  const children = node.childNodes;
+  let text = "";
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i], type = child.nodeType;
+    if (type === 3) text += child.data;
+    else if (type === 1 || type === 11) text += textOf(child);
+  }
+  return text;
 }
 Node.ELEMENT_NODE = 1; Node.TEXT_NODE = 3; Node.COMMENT_NODE = 8; Node.DOCUMENT_NODE = 9; Node.DOCUMENT_FRAGMENT_NODE = 11;
 
+const NO_NODES = [];
 export class CharacterData extends Node {
-  constructor(document, data) { super(document); this.data = String(data); }
+  // Written out rather than calling Node's constructor: text makes up half of the page.
+  constructor(document, data) { super(document); this.data = String(data); this.childNodes = NO_NODES; }
   get length() { return this.data.length; }
   cloneNode() { return this.nodeType === 3 ? this.ownerDocument.createTextNode(this.data) : this.ownerDocument.createComment(this.data); }
 }
-export class Text extends CharacterData { get nodeType() { return 3; } get nodeName() { return "#text"; } get wholeText() { return this.data; } }
-export class Comment extends CharacterData { get nodeType() { return 8; } get nodeName() { return "#comment"; } }
+export class Text extends CharacterData { get nodeName() { return "#text"; } get wholeText() { return this.data; } }
+export class Comment extends CharacterData { get nodeName() { return "#comment"; } }
 
 export class DocumentFragment extends Node {
-  get nodeType() { return 11; }
   get nodeName() { return "#document-fragment"; }
   get children() { return this.childNodes.filter(node => node.nodeType === 1); }
   get firstElementChild() { return this.children[0] || null; }
@@ -283,6 +325,8 @@ export class DocumentFragment extends Node {
   getElementById(id) { return querySelectorFrom(this, "#" + cssEscape(id), true)[0] || null; }
   cloneNode(deep) { const copy = this.ownerDocument.createDocumentFragment(); if (deep) this.childNodes.forEach(child => copy.appendChild(child.cloneNode(true))); return copy; }
 }
+const nodeType = (Class, value) => Object.defineProperty(Class.prototype, "nodeType", { value });
+nodeType(Text, 3); nodeType(Comment, 8); nodeType(DocumentFragment, 11);
 
 // ---------------------------------------------------------------- token lists and style
 
@@ -292,7 +336,12 @@ class DOMTokenList {
     if (this._attribute === "class") return this._element._classTokens().slice();
     const value = this._element.getAttribute(this._attribute); return value ? value.split(/\s+/).filter(Boolean) : [];
   }
-  _write(tokens) { this._element.setAttribute(this._attribute, tokens.join(" ")); }
+  _write(tokens) {
+    const value = tokens.join(" "), element = this._element;
+    if (element._values[this._attribute] === value) return;
+    element.setAttribute(this._attribute, value);
+    if (this._attribute === "class" && value.indexOf("  ") < 0) element._classes = tokens;
+  }
   get length() { return this._tokens().length; }
   get value() { return this._element.getAttribute(this._attribute) || ""; }
   set value(text) { this._element.setAttribute(this._attribute, text); }
@@ -326,65 +375,56 @@ export class Element extends Node {
   constructor(document, tagName) {
     super(document);
     this.localName = tagName;
-    this._attributes = [];
-    // Lookup map and parsed class list: selectors read these constantly.
-    this._values = {};
+    this._values = Object.create(null);
     this._classes = null;
-    this.dataset = {};
-    this.style = new CSSStyleDeclaration();
+    this._data = null;
   }
-  get nodeType() { return 1; }
+  // data-* attributes live here so plain property writes stay visible to selectors.
+  get dataset() { return this._data || (this._data = {}); }
+  get style() { return this._style || (this._style = new CSSStyleDeclaration()); }
   get tagName() { return this.localName.toUpperCase(); }
   get nodeName() { return this.tagName; }
 
-  // data-* attributes live in dataset so plain property writes stay visible to selectors.
   getAttribute(name) {
-    name = String(name).toLowerCase();
-    if (name.lastIndexOf("data-", 0) === 0) { const key = camelData(name); return Object.prototype.hasOwnProperty.call(this.dataset, key) && this.dataset[key] !== undefined ? String(this.dataset[key]) : null; }
-    const value = this._values[name];
+    const known = attributeName(name);
+    if (known.key !== null) { const data = this._data; return data !== null && own.call(data, known.key) && data[known.key] !== undefined ? String(data[known.key]) : null; }
+    const value = this._values[known.name];
     return value === undefined ? null : value;
   }
   setAttribute(name, value) {
-    name = String(name).toLowerCase(); value = String(value);
-    if (name.lastIndexOf("data-", 0) === 0) { this.dataset[camelData(name)] = value; return; }
-    const previous = this._values[name];
-    if (previous === undefined) this._attributes.push({ name, value });
-    else for (let i = 0; i < this._attributes.length; i++) if (this._attributes[i].name === name) this._attributes[i].value = value;
-    this._values[name] = value;
-    this._changed(name, previous !== value);
+    const known = attributeName(name); value = String(value);
+    if (known.key !== null) { this.dataset[known.key] = value; return; }
+    const previous = this._values[known.name];
+    this._values[known.name] = value;
+    this._changed(known.name, previous !== value);
   }
   removeAttribute(name) {
-    name = String(name).toLowerCase();
-    if (name.lastIndexOf("data-", 0) === 0) { delete this.dataset[camelData(name)]; return; }
-    if (this._values[name] === undefined) return;
-    delete this._values[name];
-    for (let i = 0; i < this._attributes.length; i++) if (this._attributes[i].name === name) { this._attributes.splice(i, 1); break; }
-    this._changed(name, true);
+    const known = attributeName(name);
+    if (known.key !== null) { if (this._data) delete this._data[known.key]; return; }
+    if (this._values[known.name] === undefined) return;
+    delete this._values[known.name];
+    this._changed(known.name, true);
   }
   _changed(name, different) {
     if (name === "class") {
       this._classes = null;
-      const document = this.ownerDocument;
-      if (different && document && document._classIndex && this.isConnected) { document._indexEpoch++; document._indexClasses(this); }
-    }
-    if (name === "id" && this._values.id !== undefined && this.ownerDocument && this.isConnected) this.ownerDocument._registerId(this);
-    this._attributeChanged(name);
+      if (different && this.ownerDocument && this.ownerDocument._index) this.ownerDocument._indexElement(this, false);
+    } else if (name === "id" && this._values.id !== undefined && this.ownerDocument && this.isConnected) this.ownerDocument._registerId(this);
   }
   // Class tokens, parsed once per change of the class attribute.
   _classTokens() {
     if (!this._classes) { const value = this._values["class"]; this._classes = value ? value.split(/\s+/).filter(Boolean) : []; }
     return this._classes;
   }
-  hasAttribute(name) { return this.getAttribute(name) !== null; }
+  hasAttribute(name) { return this._values[name] !== undefined || this.getAttribute(name) !== null; }
   toggleAttribute(name, force) { const has = this.hasAttribute(name), want = force === undefined ? !has : Boolean(force); if (want && !has) this.setAttribute(name, ""); else if (!want && has) this.removeAttribute(name); return want; }
   getAttributeNames() { return this._allAttributes().map(attribute => attribute.name); }
   _allAttributes() {
-    const list = this._attributes.slice();
-    Object.keys(this.dataset).forEach(key => { if (this.dataset[key] !== undefined) list.push({ name: dashData(key), value: String(this.dataset[key]) }); });
+    const list = Object.keys(this._values).map(name => ({ name, value: this._values[name] })), data = this._data;
+    if (data) Object.keys(data).forEach(key => { if (data[key] !== undefined) list.push({ name: dashData(key), value: String(data[key]) }); });
     return list;
   }
   get attributes() { return this._allAttributes(); }
-  _attributeChanged() {}
 
   get id() { return this.getAttribute("id") || ""; }
   set id(value) { this.setAttribute("id", value); }
@@ -417,11 +457,7 @@ export class Element extends Node {
   get previousElementSibling() { let node = this.previousSibling; while (node && node.nodeType !== 1) node = node.previousSibling; return node; }
 
   get innerHTML() { return this.childNodes.map(serializeNode).join(""); }
-  set innerHTML(html) {
-    this.childNodes.slice().forEach(child => this.removeChild(child));
-    const fragment = parseFragment(this.ownerDocument, String(html), this.localName);
-    this.appendChild(fragment);
-  }
+  set innerHTML(html) { this._replaceAll(parseFragment(this.ownerDocument, String(html), this.localName)); }
   get outerHTML() { return serializeNode(this); }
   set outerHTML(html) { const fragment = parseFragment(this.ownerDocument, String(html), this.parentNode ? this.parentNode.localName : "div"); this.replaceWith(fragment); }
   get innerText() { return this.textContent; }
@@ -445,13 +481,19 @@ export class Element extends Node {
   getElementsByTagName(tag) { return querySelectorFrom(this, tag, false); }
   getElementsByClassName(names) { return querySelectorFrom(this, names.split(/\s+/).filter(Boolean).map(name => "." + cssEscape(name)).join(""), false); }
   matches(selector) { return matchesSelectorList(this, parseSelector(selector), this); }
-  closest(selector) { const list = parseSelector(selector); let node = this; while (node && node.nodeType === 1) { if (matchesSelectorList(node, list, node)) return node; node = node.parentNode; } return null; }
+  closest(selector) {
+    const list = parseSelector(selector), cls = list.onlyClass;
+    let node = this;
+    if (cls !== null) { while (node && node.nodeType === 1) { if ((node._classes || node._classTokens()).indexOf(cls) >= 0) return node; node = node.parentNode; } return null; }
+    while (node && node.nodeType === 1) { if (matchesSelectorList(node, list, node)) return node; node = node.parentNode; }
+    return null;
+  }
   webkitMatchesSelector(selector) { return this.matches(selector); }
 
   cloneNode(deep) {
     const copy = this.ownerDocument.createElement(this.localName);
-    this._attributes.forEach(attribute => copy.setAttribute(attribute.name, attribute.value));
-    Object.keys(this.dataset).forEach(key => { copy.dataset[key] = this.dataset[key]; });
+    Object.keys(this._values).forEach(name => copy.setAttribute(name, this._values[name]));
+    if (this._data) Object.keys(this._data).forEach(key => { copy.dataset[key] = this._data[key]; });
     this._cloneState(copy);
     if (deep) this.childNodes.forEach(child => copy.appendChild(child.cloneNode(true)));
     return copy;
@@ -485,6 +527,17 @@ export class Element extends Node {
   }
 }
 
+nodeType(Element, 1);
+const own = Object.prototype.hasOwnProperty;
+// An attribute name as the page wrote it -> its lower-case form, and its dataset key if data-*.
+const attributeNames = Object.create(null);
+function attributeName(name) {
+  const known = attributeNames[name];
+  if (known) return known;
+  const lower = String(name).toLowerCase();
+  return (attributeNames[name] = { name: lower, key: lower.lastIndexOf("data-", 0) === 0 ? camelData(lower) : null });
+}
+
 export class HTMLElement extends Element {}
 export class HTMLDivElement extends HTMLElement {}
 export class HTMLSpanElement extends HTMLElement {}
@@ -497,14 +550,14 @@ export class HTMLDetailsElement extends HTMLElement {}
 function booleanReflect(Class, property, attribute) {
   Object.defineProperty(Class.prototype, property, {
     configurable: true,
-    get() { return this.hasAttribute(attribute); },
+    get() { return this._values[attribute] !== undefined; },
     set(value) { this.toggleAttribute(attribute, Boolean(value)); }
   });
 }
 function stringReflect(Class, property, attribute, fallback) {
   Object.defineProperty(Class.prototype, property, {
     configurable: true,
-    get() { const value = this.getAttribute(attribute); return value === null ? (fallback || "") : value; },
+    get() { const value = this._values[attribute]; return value === undefined ? (fallback || "") : value; },
     set(value) { this.setAttribute(attribute, value); }
   });
 }
@@ -519,17 +572,26 @@ export class HTMLButtonElement extends HTMLElement {
 booleanReflect(HTMLButtonElement, "disabled", "disabled");
 stringReflect(HTMLButtonElement, "name", "name");
 
+// A number box holds a number or nothing: any other text leaves it empty.
+const NUMBER_TEXT = /^-?(?:\d+|\d*\.\d+)(?:[eE][-+]?\d+)?$/;
+function numberText(value) { return NUMBER_TEXT.test(value) && isFinite(parseFloat(value)) ? value : ""; }
+function decimals(number) { const parts = /^-?\d*(?:\.(\d+))?(?:e([-+]\d+))?$/.exec(String(number)); return parts ? Math.max(0, (parts[1] || "").length - Number(parts[2] || 0)) : 0; }
+
 export class HTMLInputElement extends HTMLElement {
   constructor(document, tagName) { super(document, tagName); this._value = null; this._checked = null; this.selectionStart = 0; this.selectionEnd = 0; }
-  get type() { const type = (this.getAttribute("type") || "text").toLowerCase(); return type; }
+  get type() { const type = this._values.type; return type ? type.toLowerCase() : "text"; }
   set type(value) { this.setAttribute("type", value); }
   get value() {
-    if (this.type === "checkbox" || this.type === "radio") { const value = this.getAttribute("value"); return value === null ? "on" : value; }
-    return this._value !== null ? this._value : (this.getAttribute("value") || "");
+    if (this._value !== null) return this._value;
+    const type = this.type, value = this._values.value;
+    if (type === "checkbox" || type === "radio") return value === undefined ? "on" : value;
+    return value === undefined ? "" : type === "number" ? numberText(value) : value;
   }
   set value(value) {
-    if (this.type === "checkbox" || this.type === "radio") { this.setAttribute("value", value); return; }
-    this._value = value === null || value === undefined ? "" : String(value);
+    const type = this.type;
+    if (type === "checkbox" || type === "radio") { this.setAttribute("value", value); return; }
+    value = value === null || value === undefined ? "" : String(value);
+    this._value = type === "number" ? numberText(value) : value;
   }
   get defaultValue() { return this.getAttribute("value") || ""; }
   set defaultValue(value) { this.setAttribute("value", value); }
@@ -550,8 +612,27 @@ export class HTMLInputElement extends HTMLElement {
   select() {} setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; } setRangeText() {}
   checkValidity() { return true; } reportValidity() { return true; } setCustomValidity() {}
   get validity() { return { valid: true, badInput: false, valueMissing: false }; }
-  stepUp(n) { const step = Number(this.getAttribute("step")) || 1; this.value = String((Number(this.value) || 0) + step * (n || 1)); }
-  stepDown(n) { this.stepUp(-(n || 1)); }
+  // As the HTML standard has it: a number box steps between its limits along the grid that
+  // starts at its minimum; step="any" has no grid, and stepping it is an error.
+  _step(count) {
+    const step = String(this._values.step === undefined ? "" : this._values.step).trim().toLowerCase();
+    if (this.type !== "number" || step === "any") { const error = new Error("This input does not support stepping"); error.name = "InvalidStateError"; throw error; }
+    const limit = text => (text === undefined || numberText(text) === "" ? null : parseFloat(text));
+    const min = limit(this._values.min), max = limit(this._values.max), base = min !== null ? min : limit(this._values.value) || 0;
+    const size = limit(step) > 0 ? limit(step) : 1, before = this.value === "" ? 0 : parseFloat(this.value);
+    // Whole numbers of the smallest decimal place in play, so that 0.1 + 0.2 is 0.3.
+    const scale = Math.pow(10, Math.max(decimals(size), decimals(base), decimals(before), decimals(min || 0), decimals(max || 0)));
+    const whole = number => Math.round(number * scale), grid = whole(size), from = whole(base);
+    if (min !== null && max !== null && (min > max || from + Math.floor((whole(max) - from) / grid) * grid < whole(min))) return;
+    const start = whole(before), offset = start - from;
+    let next = offset % grid === 0 ? start + count * grid : from + (count > 0 ? Math.ceil(offset / grid) : Math.floor(offset / grid)) * grid;
+    if (min !== null && next < whole(min)) next = from + Math.ceil((whole(min) - from) / grid) * grid;
+    if (max !== null && next > whole(max)) next = from + Math.floor((whole(max) - from) / grid) * grid;
+    if (count > 0 ? next < start : next > start) return;
+    this._value = String(next / scale);
+  }
+  stepUp(n) { this._step(n === undefined ? 1 : n); }
+  stepDown(n) { this._step(-(n === undefined ? 1 : n)); }
   _cloneState(copy) { copy._value = this._value; copy._checked = this._checked; }
   _activationBehaviour() {}
   click() {
@@ -630,14 +711,15 @@ booleanReflect(HTMLOptionElement, "disabled", "disabled");
 export class HTMLSelectElement extends HTMLElement {
   constructor(document, tagName) { super(document, tagName); this._dirty = false; }
   get type() { return this.multiple ? "select-multiple" : "select-one"; }
-  _options() { return querySelectorFrom(this, "option", false).filter(option => option._select() === this); }
+  _options() { return this._optionList || (this._optionList = querySelectorFrom(this, "option", false).filter(option => option._select() === this)); }
+  _optionsChanged() { this._optionList = null; }
   // Single-select selectedness: the last explicitly selected option wins, else the first enabled option.
   _selectedOption() {
     const options = this._options();
     let chosen = null;
     for (let i = 0; i < options.length; i++) {
       const option = options[i];
-      const selected = option._selected !== null ? option._selected : option.defaultSelected;
+      const selected = option._selected !== null ? option._selected : option._values.selected !== undefined;
       if (selected) chosen = option;
     }
     if (chosen) return chosen;
@@ -646,7 +728,7 @@ export class HTMLSelectElement extends HTMLElement {
     return null;
   }
   get options() {
-    const list = this._options();
+    const list = this._options().slice();
     list.add = (option, before) => this.add(option, before);
     list.remove = index => this.remove(index);
     list.item = index => list[index] || null;
@@ -686,7 +768,9 @@ booleanReflect(HTMLSelectElement, "multiple", "multiple");
 booleanReflect(HTMLSelectElement, "required", "required");
 stringReflect(HTMLSelectElement, "name", "name");
 
-export class HTMLOptGroupElement extends HTMLElement {}
+export class HTMLOptGroupElement extends HTMLElement {
+  _optionsChanged() { if (this.parentNode && this.parentNode._optionsChanged) this.parentNode._optionsChanged(); }
+}
 booleanReflect(HTMLOptGroupElement, "disabled", "disabled");
 stringReflect(HTMLOptGroupElement, "label", "label");
 
@@ -705,11 +789,12 @@ export class Document extends Node {
     this._ids = {};
     this._idMisses = {};
     this._idVersion = 0;
-    // class -> connected elements carrying it, kept for classes a document-wide search has
-    // asked for. Entries can go stale (class dropped, element removed); a list is checked
-    // again before use whenever _indexEpoch has moved since it was last checked.
-    this._classIndex = Object.create(null);
-    this._indexEpoch = 0;
+    // Elements by class (".name") and tag ("name"), for those a search has asked for. A list
+    // is in page order while _sorted; it may also hold elements that have since left the page
+    // or lost the class, so a search checks whatever it takes from one.
+    this._index = Object.create(null);
+    // Counts elements leaving the page: what was connected stays so while this stands still.
+    this._removals = 0;
     this._activeElement = null;
     this.readyState = "complete";
     this.visibilityState = "visible";
@@ -723,7 +808,6 @@ export class Document extends Node {
     this.documentElement.appendChild(this.head);
     this.documentElement.appendChild(this.body);
   }
-  get nodeType() { return 9; }
   get nodeName() { return "#document"; }
   get activeElement() { return this._activeElement && this._activeElement.isConnected ? this._activeElement : this.body; }
   get title() { const title = this.querySelector("title"); return title ? title.textContent : ""; }
@@ -745,61 +829,58 @@ export class Document extends Node {
   getElementsByClassName(names) { return this.documentElement.getElementsByClassName(names); }
   _registerId(element) {
     const current = this._ids[element._values.id];
-    if (!current || current === element || !current.isConnected || current._values.id !== element._values.id) this._ids[element._values.id] = element;
+    if (!current || current === element || !current.isConnected || current._values.id !== element._values.id) { this._ids[element._values.id] = element; element._seen = -1; }
     this._idVersion++;
   }
-  _indexClasses(element) {
-    const tokens = element._classes || element._classTokens();
-    for (let i = 0; i < tokens.length; i++) {
-      const list = this._classIndex[tokens[i]];
-      if (!list) continue;
-      const marks = element._indexed || (element._indexed = Object.create(null));
-      if (marks[tokens[i]]) continue;
-      marks[tokens[i]] = true;
-      list.push(element);
-      // Elements that were removed stay listed until the next check; do not let them pile up.
-      if (list.length > list._checked * 2 + 256) this._checkClassList(tokens[i], list);
+  // Files an element that joined the page (or gained a class) under the names being indexed.
+  _indexElement(element, joined) {
+    const index = this._index, tokens = element._classes || element._classTokens();
+    for (let i = 0; i < tokens.length; i++) { const list = index["." + tokens[i]]; if (list) this._file(list, "." + tokens[i], element); }
+    if (joined) { const list = index[element.localName]; if (list) this._file(list, element.localName, element); }
+  }
+  _file(list, name, element) {
+    const marks = element._filed || (element._filed = Object.create(null));
+    // Even an element already listed may be back in another place.
+    list._sorted = false;
+    if (marks[name]) return;
+    marks[name] = true;
+    list.push(element);
+    // Elements that left stay listed; do not let them pile up.
+    if (list.length > list._checked * 2 + 256) {
+      let kept = 0;
+      for (let i = 0; i < list.length; i++) { if (list[i].isConnected) list[kept++] = list[i]; else delete list[i]._filed[name]; }
+      list.length = list._checked = kept;
     }
   }
-  _checkClassList(name, list) {
-    let kept = 0;
-    for (let i = 0; i < list.length; i++) {
-      const element = list[i];
-      if ((element._classes || element._classTokens()).indexOf(name) >= 0 && element.isConnected) list[kept++] = element;
-      else delete element._indexed[name];
-    }
-    list.length = kept;
-    list._checked = kept;
-    list._epoch = this._indexEpoch;
-  }
-  // The connected elements with this class, in no particular order.
-  _withClass(name) {
-    let list = this._classIndex[name];
-    if (list) { if (list._epoch !== this._indexEpoch) this._checkClassList(name, list); return list; }
-    list = this._classIndex[name] = [];
+  // The elements filed under a class or tag; the first request goes through the page once.
+  _listed(name) {
+    const existing = this._index[name];
+    if (existing) return existing;
+    const list = this._index[name] = [], cls = name[0] === "." ? name.slice(1) : null;
     const walk = node => {
       const children = node.childNodes;
       for (let i = 0; i < children.length; i++) {
         const child = children[i];
         if (child.nodeType !== 1) continue;
-        if ((child._classes || child._classTokens()).indexOf(name) >= 0) { (child._indexed || (child._indexed = Object.create(null)))[name] = true; list.push(child); }
+        if (cls === null ? child.localName === name : (child._classes || child._classTokens()).indexOf(cls) >= 0) { (child._filed || (child._filed = Object.create(null)))[name] = true; list.push(child); }
         if (child.childNodes.length) walk(child);
       }
     };
     walk(this);
     list._checked = list.length;
-    list._epoch = this._indexEpoch;
+    list._sorted = true;
     return list;
   }
   _registerTree(node) {
     if (node.nodeType !== 1) return;
     if (node._values.id !== undefined) this._registerId(node);
-    if (node._values["class"] !== undefined) this._indexClasses(node);
-    for (let i = 0; i < node.childNodes.length; i++) this._registerTree(node.childNodes[i]);
+    this._indexElement(node, true);
+    const children = node.childNodes;
+    for (let i = 0; i < children.length; i++) if (children[i].nodeType === 1) this._registerTree(children[i]);
   }
   _lookupId(id) {
     const found = this._ids[id];
-    if (found && found._values.id === id && found.isConnected) return found;
+    if (found && found._values.id === id && (found._seen === this._removals || found.isConnected)) { found._seen = this._removals; return found; }
     if (this._idMisses[id] === this._idVersion) return null;
     // Stale or missing: rebuild from the tree once, then remember a miss until something changes.
     this._ids = {};
@@ -821,6 +902,8 @@ export class Document extends Node {
   elementFromPoint() { return null; }
   getSelection() { return { toString() { return ""; }, removeAllRanges() {}, addRange() {}, rangeCount: 0 }; }
 }
+
+nodeType(Document, 9);
 
 // ---------------------------------------------------------------- HTML parsing
 
@@ -932,6 +1015,7 @@ function serializeNode(node) {
 
 export function cssEscape(value) {
   value = String(value);
+  if (/^[A-Za-z_][\w-]*$/.test(value)) return value;
   let result = "";
   for (let i = 0; i < value.length; i++) {
     const char = value[i], code = value.charCodeAt(i);
@@ -944,16 +1028,45 @@ export function cssEscape(value) {
   return result;
 }
 
-const selectorCache = {};
+const selectorCache = Object.create(null);
 export function parseSelector(text) {
+  const known = selectorCache[text];
+  if (known) return known;
   text = String(text);
-  if (Object.prototype.hasOwnProperty.call(selectorCache, text)) return selectorCache[text];
   const parser = { text, index: 0 };
   const list = parseSelectorList(parser);
   skipSpace(parser);
   if (parser.index < text.length) throw new SyntaxError("Unsupported selector: " + text);
+  prepare(list);
   selectorCache[text] = list;
   return list;
+}
+// What searching and matching need to know about a selector, worked out once:
+//   compound.plain   nothing beyond a tag and classes to check
+//   list.onlyClass   the selector is just ".name"          list.onlyId   just "#name"
+//   list.quick       per alternative, the name its elements are indexed under and what to
+//                    test first (see passes)
+function prepare(list) {
+  list.forEach(parts => parts.forEach(({ compound }) => {
+    compound.plain = !compound.ids.length && !compound.attributes.length && !compound.pseudos.length;
+    compound.attributes.forEach(rule => { const known = attributeName(rule.name); rule.name = known.name; rule.key = known.key; });
+    compound.pseudos.forEach(pseudo => { if (Array.isArray(pseudo.argument)) { prepare(pseudo.argument); pseudo.argument.forEach(parts => { parts._alone = [parts]; prepare(parts._alone); }); } });
+  }));
+  const only = list.length === 1 && list[0].length === 1 ? list[0][0].compound : null;
+  const bare = only && only.tag === null && !only.attributes.length && !only.pseudos.length;
+  list.onlyClass = bare && !only.ids.length && only.classes.length === 1 ? only.classes[0] : null;
+  list.onlyId = bare && !only.classes.length && only.ids.length === 1 ? only.ids[0] : null;
+  list.quick = list.map(parts => {
+    const compound = parts[0].compound, cls = compound.classes.length ? compound.classes[0] : null, id = compound.ids.length ? compound.ids[0] : null;
+    // The first data-* attribute asked for, and its exact value if one is given.
+    const data = compound.attributes.filter(rule => rule.key !== null && (!rule.operator || rule.operator === "="))[0] || null;
+    return {
+      tag: compound.tag, cls, id, key: data ? data.key : null, value: data && data.operator ? data.value : null, name: cls !== null ? "." + cls : compound.tag, parts,
+      // Passing the first test settles it: there is nothing else in the selector to check.
+      settled: parts.length === 1 && compound.classes.length <= 1 && compound.ids.length <= 1 && !compound.pseudos.length && compound.attributes.length === (data ? 1 : 0)
+    };
+  });
+  list.indexed = list.quick.every(test => test.id !== null || test.name !== null);
 }
 function skipSpace(parser) { while (parser.index < parser.text.length && /\s/.test(parser.text[parser.index])) parser.index++; }
 function readIdentifier(parser) {
@@ -1050,19 +1163,23 @@ function parseCompound(parser) {
   return compound;
 }
 function matchesCompound(element, compound, scope) {
-  if (compound.tag && element.localName !== compound.tag) return false;
-  for (let i = 0; i < compound.ids.length; i++) if (element._values.id !== compound.ids[i]) return false;
-  if (compound.classes.length) {
-    const classes = element._classTokens();
-    for (let i = 0; i < compound.classes.length; i++) if (classes.indexOf(compound.classes[i]) < 0) return false;
+  if (compound.tag !== null && element.localName !== compound.tag) return false;
+  const classes = compound.classes;
+  if (classes.length) {
+    const tokens = element._classes || element._classTokens();
+    for (let i = 0; i < classes.length; i++) if (tokens.indexOf(classes[i]) < 0) return false;
   }
+  if (compound.plain) return true;
+  for (let i = 0; i < compound.ids.length; i++) if (element._values.id !== compound.ids[i]) return false;
   for (let i = 0; i < compound.attributes.length; i++) {
     const rule = compound.attributes[i];
-    const actual = element.getAttribute(rule.name);
-    if (actual === null) return false;
+    let actual;
+    if (rule.key === null) actual = element._values[rule.name];
+    else { const data = element._data; if (data === null || !own.call(data, rule.key)) return false; actual = data[rule.key]; if (actual !== undefined) actual = String(actual); }
+    if (actual === undefined) return false;
     if (!rule.operator) continue;
     const expected = rule.value;
-    if (rule.operator === "=" && actual !== expected) return false;
+    if (rule.operator === "=") { if (actual !== expected) return false; continue; }
     if (rule.operator === "~=" && actual.split(/\s+/).indexOf(expected) < 0) return false;
     if (rule.operator === "^=" && (expected === "" || actual.indexOf(expected) !== 0)) return false;
     if (rule.operator === "$=" && (expected === "" || actual.slice(-expected.length) !== expected)) return false;
@@ -1076,7 +1193,7 @@ function matchesPseudo(element, pseudo, scope) {
   switch (pseudo.name) {
     case "not": return !matchesSelectorList(element, pseudo.argument, scope);
     case "is": case "where": return matchesSelectorList(element, pseudo.argument, scope);
-    case "has": return pseudo.argument.some(complex => querySelectorFrom(element, complex, true, true).length > 0);
+    case "has": return pseudo.argument.some(complex => search(element, complex._alone, true).length > 0);
     case "scope": return element === scope;
     case "checked": return element.localName === "option" ? element.selected : (element.localName === "input" && (element.type === "checkbox" || element.type === "radio") && element.checked);
     case "disabled": return Boolean(element.disabled);
@@ -1109,7 +1226,7 @@ function matchesNth(position, argument) {
 }
 // parts are right-to-left; parts[i].combinator joins parts[i] to parts[i+1].
 function matchesFrom(node, parts, index, scope) {
-  if (!matchesCompound(node, parts[index].compound, scope)) return false;
+  if (!matchesCompound(node, parts[index].compound, scope)) return false; // the usual outcome
   if (index === parts.length - 1) return true;
   const combinator = parts[index].combinator;
   if (combinator === ">") { const parent = node.parentNode; return Boolean(parent && parent.nodeType === 1 && matchesFrom(parent, parts, index + 1, scope)); }
@@ -1119,19 +1236,25 @@ function matchesFrom(node, parts, index, scope) {
   return false;
 }
 function matchesSelectorList(element, list, scope) {
-  for (let i = 0; i < list.length; i++) if (matchesFrom(element, list[i], 0, scope)) return true;
+  const quick = list.quick;
+  for (let i = 0; i < quick.length; i++) {
+    const test = quick[i];
+    if (test.id !== null && element._values.id !== test.id) continue;
+    if (passes(element, test) && (test.settled || matchesFrom(element, test.parts, 0, scope))) return true;
+  }
   return false;
 }
-// A search visits every element under its root, and nearly all of them fail on the tag or
-// first class of the selector's last compound. Those two are tested in the loop itself,
-// so the full matcher only runs on likely candidates.
-function quickTests(list) {
-  if (list._quick) return list._quick;
-  const quick = list.map(parts => { const compound = parts[0].compound; return { tag: compound.tag, cls: compound.classes.length ? compound.classes[0] : null, id: compound.ids.length ? compound.ids[0] : null, parts }; });
-  // Every alternative names a class or an id: the document's indexes can supply the candidates.
-  quick.indexed = quick.every(test => test.cls !== null || test.id !== null);
-  list._quick = quick;
-  return quick;
+// The tests nearly every element fails, done without going through the full matcher.
+function passes(element, test) {
+  if (test.tag !== null && element.localName !== test.tag) return false;
+  if (test.key !== null) {
+    const data = element._data;
+    if (data === null) return false;
+    const actual = data[test.key];
+    if (actual === undefined || (test.value !== null && actual !== test.value && (typeof actual === "string" || String(actual) !== test.value))) return false;
+  }
+  if (test.cls !== null && (element._classes || element._classTokens()).indexOf(test.cls) < 0) return false;
+  return test.id === null || element._values.id === test.id;
 }
 // Child positions from the document down to the node; comparing two gives document order.
 function treePath(node) {
@@ -1144,28 +1267,53 @@ function comparePaths(a, b) {
   for (let i = 0; i < length; i++) if (a[i] !== b[i]) return a[i] - b[i];
   return a.length - b.length;
 }
-const INDEXED_LIMIT = 32;
-// A document-wide search answered from the class and id indexes instead of visiting every
-// element. Returns null when that would not be cheaper (many matches to put in order).
-function indexedMatches(document, quick, firstOnly) {
+function inPageOrder(elements) {
+  return elements.map(element => ({ element, path: treePath(element) })).sort((a, b) => comparePaths(a.path, b.path)).map(entry => entry.element);
+}
+// Under an element, looking through more candidates than this costs more than visiting
+// everything inside it usually does.
+const FEW = 40;
+// A search answered from the document's indexes. Returns null when they would not help.
+function indexedSearch(document, root, list, firstOnly) {
+  const quick = list.quick, whole = root === document;
+  const listed = [];
+  let candidates = 0;
+  for (let j = 0; j < quick.length; j++) {
+    if (quick[j].id !== null) { const element = document._lookupId(quick[j].id); listed.push(element ? [element] : NO_NODES); }
+    else listed.push(document._listed(quick[j].name));
+    candidates += listed[j].length;
+  }
+  if (!whole && candidates > FEW) return null;
+  const ordered = quick.length === 1 && (listed[0]._sorted || listed[0].length < 2);
   const found = [];
   for (let j = 0; j < quick.length; j++) {
-    const test = quick[j];
-    let candidates;
-    if (test.id !== null) { const element = document._lookupId(test.id); candidates = element ? [element] : []; }
-    else candidates = document._withClass(test.cls);
-    for (let i = 0; i < candidates.length; i++) {
-      const candidate = candidates[i];
-      if (test.tag !== null && candidate.localName !== test.tag) continue;
-      if (found.indexOf(candidate) >= 0 || !matchesFrom(candidate, test.parts, 0, null)) continue;
-      found.push(candidate);
-      if (found.length > INDEXED_LIMIT) return null;
+    const test = quick[j], elements = listed[j];
+    for (let i = 0; i < elements.length; i++) {
+      const element = elements[i];
+      if (test.key !== null) { const data = element._data; if (data === null || data[test.key] === undefined || (test.value !== null && typeof data[test.key] === "string" && data[test.key] !== test.value)) continue; }
+      if (!passes(element, test) || !(test.settled || matchesFrom(element, test.parts, 0, whole ? null : root))) continue;
+      // Listed elements may have left the page.
+      if (whole ? !element.isConnected : element === root || !root.contains(element)) continue;
+      if (j > 0 && found.indexOf(element) >= 0) continue;
+      found.push(element);
+      if (firstOnly && ordered) return found;
     }
   }
-  if (found.length < 2) return found;
-  const ordered = found.map(element => ({ element, path: treePath(element) })).sort((a, b) => comparePaths(a.path, b.path)).map(entry => entry.element);
-  return firstOnly ? [ordered[0]] : ordered;
+  if (ordered || found.length < 2) return found;
+  // Put a whole class or tag in order once, rather than its results on every search.
+  if (quick.length === 1 && found.length > 12 && !listed[0]._sorted) {
+    const name = quick[0].name, connected = [];
+    for (let i = 0; i < listed[0].length; i++) { if (listed[0][i].isConnected) connected.push(listed[0][i]); else delete listed[0][i]._filed[name]; }
+    const sorted = inPageOrder(connected);
+    sorted._sorted = true; sorted._checked = sorted.length;
+    document._index[name] = sorted;
+    return indexedSearch(document, root, list, firstOnly);
+  }
+  const sorted = inPageOrder(found);
+  return firstOnly ? [sorted[0]] : sorted;
 }
+// Visits everything under the node. Nearly every element fails on the tag or first class of
+// the selector's last compound, so those are tested in the loop itself.
 function collectMatches(node, quick, scope, results, firstOnly) {
   const children = node.childNodes;
   for (let i = 0; i < children.length; i++) {
@@ -1174,34 +1322,36 @@ function collectMatches(node, quick, scope, results, firstOnly) {
     for (let j = 0; j < quick.length; j++) {
       const test = quick[j];
       if (test.tag !== null && child.localName !== test.tag) continue;
+      if (test.key !== null && (child._data === null || child._data[test.key] === undefined)) continue;
       if (test.cls !== null && (child._classes || child._classTokens()).indexOf(test.cls) < 0) continue;
-      if (matchesFrom(child, test.parts, 0, scope)) { results.push(child); if (firstOnly) return true; break; }
+      if (passes(child, test) && (test.settled || matchesFrom(child, test.parts, 0, scope))) { results.push(child); if (firstOnly) return true; break; }
     }
-    if (child.childNodes.length && collectMatches(child, quick, scope, results, firstOnly)) return true;
+    const inner = child.childNodes;
+    if ((inner.length > 1 || (inner.length === 1 && inner[0].nodeType === 1)) && collectMatches(child, quick, scope, results, firstOnly)) return true;
   }
   return false;
 }
-// "#id" alone is the website's commonest lookup ($("#id")); answer it from the index.
-const SIMPLE_ID = /^#([A-Za-z_][\w-]*)$/;
-function querySelectorFrom(root, selector, firstOnly, preParsed) {
-  if (!preParsed) {
-    const simple = SIMPLE_ID.exec(selector);
+function search(root, list, firstOnly) {
+  const document = root.nodeType === 9 ? root : root.ownerDocument;
+  if (list.indexed && document && document._index && (root === document || root.isConnected)) {
+    const found = indexedSearch(document, root, list, firstOnly);
+    if (found) return found;
+  }
+  const results = [];
+  collectMatches(root, list.quick, root.nodeType === 1 ? root : null, results, firstOnly);
+  return results;
+}
+function querySelectorFrom(root, selector, firstOnly) {
+  const list = parseSelector(selector);
+  // "#id" alone is the website's commonest lookup.
+  if (list.onlyId !== null) {
     const document = root.nodeType === 9 ? root : root.ownerDocument;
-    if (simple && document && document._ids && (root.nodeType === 9 || root.isConnected)) {
-      const found = document._lookupId(simple[1]);
-      return found && found !== root && root.contains(found) ? [found] : [];
+    if (document && document._ids && (root === document || root.isConnected)) {
+      const found = document._lookupId(list.onlyId);
+      return found && (root === document || (found !== root && root.contains(found))) ? [found] : [];
     }
   }
-  const list = preParsed ? [selector] : parseSelector(selector);
-  const scope = root.nodeType === 1 ? root : null;
-  const results = [];
-  const quick = quickTests(list);
-  if (quick.indexed && root.nodeType === 9 && root._classIndex) {
-    const indexed = indexedMatches(root, quick, firstOnly);
-    if (indexed) return indexed;
-  }
-  collectMatches(root, quick, scope, results, firstOnly);
-  return results;
+  return search(root, list, firstOnly);
 }
 
 export function createDocument(bodyHtml) {

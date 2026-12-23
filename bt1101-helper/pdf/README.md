@@ -21,7 +21,7 @@ Differences a PDF cannot avoid: pages do not reflow, so fields that appear only 
 4. `src/capture-page.js` opens `index.html` in headless Edge or Chrome and measures every box, word and control.
 5. `src/pdfwriter.js` draws those pages with the website's Source Sans Pro and colours, and places form fields over the controls.
 6. `src/bridge.js` connects the fields to the website: edits and clicks become DOM events, and the page's state is copied back into the fields.
-7. `build.js` compiles everything to ES5 with core-js polyfills (Acrobat's engine predates modern JavaScript) and embeds it as a document-level script.
+7. `src/lowering.js` compiles everything to ES5 and `src/polyfills.js` supplies the few newer built-ins the website uses (Acrobat's engine dates from 2013); `build.js` embeds the result as a document-level script.
 
 ## Building and testing
 
@@ -34,10 +34,19 @@ node build.js --theme=dark "--out=BT1101 Prose Lab (Dark Mode) v2.pdf"   # write
 npm test
 ```
 
-Each operation is shown one page at a time. A sidebar click opens the operation and fills in its page before showing it. The build runs the PDF's own program on a fresh copy of the website and draws every page in that starting state (fields hidden or filled as the website has them), so a first visit changes very little. Fields that still match what the build drew are left alone, and Acrobat's echo of the program's own field writes is ignored.
+## Speed
+
+Measured in Acrobat Reader 26 (test/acrobat-bench.js), these are the costs that matter, and what the build does about each:
+
+- **Acrobat interprets the script** (there is no JIT), at roughly 0.1 microseconds a step, and a function call costs several. The compiled code therefore uses index loops and direct calls, and minidom answers searches from indexes. General-purpose polyfills and iterator-based output were about half of every action.
+- **The first text a script changes costs 0.3 to 1.1 seconds**, once, in any PDF: Acrobat starts its text engine. Nothing is written while the file opens; the program starts just after the first page has appeared, or when something is used before that.
+- **Changing a field costs 0.4 to 5 ms** (a button's colour 5, long text 3, short text 1, showing or hiding 0.4). The build runs the PDF's own program on a fresh copy of the website and draws every page in that starting state: text, hidden fields, greyed-out controls. The bridge then changes only what differs, and fills a hidden field in before showing it. Acrobat's echo of the program's own writes is ignored. The first symbol Acrobat needs a substitute font for (≤, β, H₀) costs another 0.1 s, so the program meets those while idle.
+- **Turning to a blank page takes Acrobat 60 to 70 ms**, which no page can beat; more fields on a page add to its first display. Layouts of an operation share every field that is the same in the same place.
+
+Each operation is shown one page at a time. A sidebar click opens the operation and fills in its page before showing it.
 
 To time the PDF in Acrobat itself, build with `--append-script=test/acrobat-bench.js` (see that file) and open the result with its window visible.
 
-Building needs Microsoft Edge or Google Chrome installed. The first build after `index.html` changes searches every layout and takes several minutes; later builds reuse `.build/layouts-cache.json` and `.build/captures-<theme>.json` and take seconds. If the PDF is open in Acrobat (which locks it), the build writes `… (new).pdf` beside it instead. Tests compare minidom with jsdom step by step, and run the PDF's own script in an ES5 sandbox that imitates Acrobat's API. `node test/live-preview.mjs <dir> [operation…]` renders pages as Acrobat would show them after loading samples.
+Building needs Microsoft Edge or Google Chrome installed. The first build after `index.html` changes searches every layout and takes several minutes; later builds reuse `.build/layouts-cache.json` and `.build/captures-<theme>.json` and take seconds. If the PDF is open in Acrobat (which locks it), the build writes `… (new).pdf` beside it instead. Tests compare minidom with jsdom step by step, run the PDF's own script in an ES5 sandbox that imitates Acrobat's API, and give that script and the real `index.html` the same input to check that every field shows the same output (`test/parity.js`; `node test/parity.js fuzz <seed> <steps>` tries random use). `node test/live-preview.mjs <dir> [operation…]` renders pages as Acrobat would show them after loading samples.
 
 Rebuild the PDF after every change to `index.html`; it embeds a copy of the website.

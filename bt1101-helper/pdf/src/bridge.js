@@ -2,7 +2,7 @@
 // commit/toggle/press/pageOpen; each turns into the DOM events a browser would fire,
 // lets the website react, then copies the resulting page state back into the fields.
 
-import { resolveRef, isRendered, visibleText, buttonCaption } from "./refs.js";
+import { resolveRef, showsItself, isEmptyMessage, visibleText, buttonCaption } from "./refs.js";
 
 const EXPORT_PREFIX = "@";
 // Website colour tokens: --c-e9f6ed (copied), --c-fce8e6 (error), --c-d3e3fd (active),
@@ -37,27 +37,36 @@ export function createBridge(options) {
 
   // Every field starts as the build drew it: enabled, in its own colours, and shown and
   // filled as the website has it when the operation is first opened (spec.h: hidden,
-  // spec.v: its text; see startingState in build.js). That state is recorded here, so the first visit to a page
+  // spec.v: its text, spec.st: greyed out or highlighted, spec.ro: not usable, spec.z: type size,
+  // spec.fl: state colour; see drawStartingStates in build.js). That state is recorded here, so the first visit to a page
   // touches only the fields that differ from it; each Acrobat call skipped is time saved,
   // and an untouched field keeps its crisper built-in appearance. A copy of the PDF saved
   // after use holds other values, so there nothing is assumed and everything is written.
-  if (options.pristine) Object.keys(registry.fields).forEach(name => {
-    const spec = registry.fields[name], own = JSON.stringify(spec.f ? ["RGB"].concat(spec.f) : COLOURS.transparent);
-    const state = applied[name] = { visible: spec.k !== "badge" && !spec.h };
+  // It is worked out when a field is first looked at, not for all of them at start-up.
+  function stateOf(name) { return applied[name] || (applied[name] = asBuilt(registry.fields[name])); }
+  function asBuilt(spec) {
+    const state = {};
+    // Buttons keep the appearance drawn at build time until their caption or state changes.
+    if (!options.pristine) return state;
+    if (spec.k === "button" && spec.cap !== undefined) { state.caption = spec.cap; }
+    if (spec.k === "button" || ((spec.k === "text" || spec.k === "search" || spec.k === "select") && (spec.k !== "select" || spec.t))) {
+      const looks = appearance(spec, spec.st || "normal");
+      state.state = spec.st || "normal";
+      Object.keys(looks).forEach(key => { state[key] = typeof looks[key] === "object" ? JSON.stringify(looks[key]) : looks[key]; });
+    }
+    const own = JSON.stringify(spec.f ? ["RGB"].concat(spec.f) : COLOURS.transparent);
+    state.visible = spec.k !== "badge" && !spec.h;
     const value = spec.v !== undefined ? spec.v : "";
-    if (spec.k === "text" || spec.k === "search") { state.value = value; state.look = "normal"; }
-    else if (spec.k === "select") { state.value = value; if (spec.t) state.look = "normal"; }
+    if (spec.k === "text" || spec.k === "search") state.value = value;
+    else if (spec.k === "select") state.value = value;
     else if (spec.k === "plot") state.value = value;
-    else if (spec.k === "pick") state.readonly = false;
-    else if (spec.k === "check") { state.value = spec.v || "Off"; state.readonly = false; }
-    else if (spec.k === "out" || spec.k === "cardbody") { state.value = value; state.fill = own; if (spec.b) state.size = Math.max(6, Math.round(spec.b[2] * 0.75 * 4) / 4); }
+    else if (spec.k === "pick") state.readonly = Boolean(spec.ro);
+    else if (spec.k === "check") { state.value = spec.v || "Off"; state.readonly = Boolean(spec.ro); }
+    else if (spec.k === "badge") { state.value = "Done!"; state.fill = "badge"; }
+    else if (spec.k === "out" || spec.k === "cardbody") { state.value = value; state.fill = spec.fl || own; if (spec.b) state.size = spec.z || Math.max(6, Math.round(spec.b[2] * 0.75 * 4) / 4); }
     else if (spec.k === "note" && spec.v !== undefined) state.value = spec.v;
-  });
-  // Buttons keep the appearance drawn at build time until their caption or state changes.
-  Object.keys(registry.fields).forEach(name => {
-    const spec = registry.fields[name];
-    if (spec.k === "button" && spec.cap !== undefined) { const state = applied[name] || (applied[name] = {}); state.caption = spec.cap; state.state = "normal"; }
-  });
+    return state;
+  }
 
   const toast = document.getElementById("toast");
   if (toast) new browser.globals.MutationObserver(() => { toastChanged = true; }).observe(toast, { childList: true, subtree: true });
@@ -74,8 +83,19 @@ export function createBridge(options) {
   // removed, the element that was third is second. So what a reference resolved to is kept
   // only until the website next runs (forgetRefs); "#id" references go straight to the
   // document's id index. References that share a container and selector share one search.
-  let cache = {}, lists = {};
-  function forgetRefs() { cache = {}; lists = {}; }
+  let cache = {}, lists = {}, look = 0;
+  function forgetRefs() { cache = {}; lists = {}; look++; }
+  // Whether an element shows. The answer for each element around it is noted on that element
+  // and reused by its other fields until the website next runs (look moves on).
+  function around(node) {
+    if (node._look === look) return node._shows;
+    const parent = node.parentNode;
+    node._look = look;
+    return (node._shows = parent ? showsItself(node, true) && around(parent) : false);
+  }
+  document._shows = true;
+  Object.defineProperty(document, "_look", { get: () => look });
+  function isRendered(target) { return around(target) && !isEmptyMessage(target); }
   function matches(scopeRef, selector) {
     const key = scopeRef + "\n" + selector;
     if (lists[key]) return lists[key];
@@ -258,7 +278,7 @@ export function createBridge(options) {
 
   // Each setter asks Acrobat for the field only when there is something to change.
   function setDisplay(name, visible) {
-    const state = applied[name] || (applied[name] = {});
+    const state = stateOf(name);
     if (state.visible === visible) return;
     const field = fieldObject(name);
     if (!field) return;
@@ -267,7 +287,7 @@ export function createBridge(options) {
     field.display = visible ? host.display.visible : host.display.hidden;
   }
   function setProperty(name, key, value, apply) {
-    const state = applied[name] || (applied[name] = {});
+    const state = stateOf(name);
     const signature = typeof value === "object" ? JSON.stringify(value) : value;
     if (state[key] === signature) return;
     const field = fieldObject(name);
@@ -279,7 +299,7 @@ export function createBridge(options) {
   function setValue(name, value, context) {
     if (context && context.name === name && context.event) {
       context.event.value = value;
-      (applied[name] || (applied[name] = {})).value = value;
+      stateOf(name).value = value;
       return;
     }
     setProperty(name, "value", value, (target, text) => { if (String(target.value) !== String(text)) target.value = text; });
@@ -309,9 +329,32 @@ export function createBridge(options) {
   }
 
   function stateColour(target, fallback) {
-    if (target.closest(".is-copy-complete") || target.closest(".lp-collapsible.is-complete")) return theme.done;
-    if (target.closest(".is-error") || target.querySelector(".is-error")) return theme.errorFill;
+    if (isDone(target) || inside(target, "is-complete", "lp-collapsible")) return theme.done;
+    if (inside(target, "is-error") || target.querySelector(".is-error")) return theme.errorFill;
     return fallback;
+  }
+  // Whether the element, or one around it, has the class (and the other, if given).
+  function inside(node, name, other) {
+    for (; node && node.nodeType === 1; node = node.parentNode) { const classes = node._classes || node._classTokens(); if (classes.length && classes.indexOf(name) >= 0 && (!other || classes.indexOf(other) >= 0)) return true; }
+    return false;
+  }
+  const isDone = target => inside(target, "is-copy-complete");
+
+  // How a control looks in each state (disabled, active, done, invalid or normal).
+  function appearance(spec, mode) {
+    const own = spec.f ? ["RGB"].concat(spec.f) : theme.transparent, ink = spec.t ? ["RGB"].concat(spec.t) : theme.ink;
+    if (spec.k === "button") return { readonly: mode === "disabled", ink: mode === "disabled" ? theme.muted : ink, fill: mode === "active" ? theme.active : mode === "done" ? theme.done : own };
+    if (spec.k === "select") return { ink: mode === "disabled" ? theme.muted : ink, fill: mode === "disabled" ? theme.disabled : own };
+    return { readonly: mode === "disabled", fill: mode === "disabled" ? theme.disabled : mode === "invalid" ? theme.errorFill : own };
+  }
+  // Changes only what differs: Acrobat takes about 5 ms for each colour of a button.
+  function setAppearance(name, spec, mode) {
+    const state = stateOf(name), looks = appearance(spec, mode);
+    if (state.state === mode) return;
+    state.state = mode;
+    if (looks.readonly !== undefined) setProperty(name, "readonly", looks.readonly, (f, value) => { f.readonly = value; });
+    if (looks.ink) setProperty(name, "ink", looks.ink, (f, value) => { f.textColor = value; });
+    setProperty(name, "fill", looks.fill, (f, value) => { f.fillColor = value; });
   }
 
   // Acrobat's getField is a costly call; each field object is fetched once.
@@ -335,18 +378,24 @@ export function createBridge(options) {
     }
     const target = element(spec.k === "plot" ? "#plotWorkflowSearch" : spec.r);
     const visible = Boolean(target) && isRendered(target, true);
-    setDisplay(name, spec.k === "badge" ? visible && target.classList.contains("is-complete") : visible);
-    if (!target || !visible) return;
+    const shown = spec.k === "badge" ? visible && target.classList.contains("is-complete") : visible;
+    if (!shown) { setDisplay(name, false); return; }
+    // A field about to appear is filled in first: Acrobat changes a hidden field faster.
+    fillField(name, spec, target, context);
+    setDisplay(name, true);
+  }
+
+  function fillField(name, spec, target, context) {
     const own = spec.f ? ["RGB"].concat(spec.f) : theme.transparent;
     if (spec.k === "text" || spec.k === "search") {
       setValue(name, target.value, context);
       // Disabled inputs are grey; the website's invalid constraint cells are red.
       const look = target.disabled || target.readOnly ? "disabled" : target.classList.contains("input-error") || target.getAttribute("aria-invalid") === "true" ? "invalid" : "normal";
-      setProperty(name, "look", look, (f, value) => { f.readonly = value === "disabled"; f.fillColor = value === "disabled" ? theme.disabled : value === "invalid" ? theme.errorFill : own; });
+      setAppearance(name, spec, look);
     } else if (spec.k === "select") {
       const option = target._options()[target.selectedIndex];
       setValue(name, option ? option.textContent.replace(/\s+/g, " ").trim() : "", null);
-      setProperty(name, "look", target.disabled ? "disabled" : "normal", (f, value) => { f.textColor = value === "disabled" ? theme.muted : spec.t ? ["RGB"].concat(spec.t) : theme.ink; f.fillColor = value === "disabled" ? theme.disabled : own; });
+      setAppearance(name, spec, target.disabled ? "disabled" : "normal");
     } else if (spec.k === "plot") {
       setValue(name, target.value.trim(), null);
     } else if (spec.k === "pick") {
@@ -357,15 +406,15 @@ export function createBridge(options) {
     } else if (spec.k === "button") {
       // Keep the website's own caption (and the drawn icon) until the website changes it.
       const raw = target.textContent.replace(/\s+/g, " ").trim();
-      setProperty(name, "caption", spec.cap !== undefined && raw === spec.cap ? spec.cap : buttonCaption(target), (f, caption) => { f.buttonSetCaption(caption); });
+      setProperty(name, "caption", spec.cap !== undefined && raw === spec.cap ? spec.cap : buttonCaption(target), (f, caption) => {
+        // Acrobat has a dash of its own; the minus sign would come from a substitute font.
+        const text = caption.replace(/\u2212/g, "\u2013");
+        if (!f.buttonGetCaption || f.buttonGetCaption() !== text) f.buttonSetCaption(text);
+      });
       const disabled = Boolean(target.disabled);
       const active = target.classList.contains("active") || target.getAttribute("aria-pressed") === "true";
-      const done = /^Copied$/i.test(target.textContent.trim()) || Boolean(target.closest(".is-copy-complete"));
-      setProperty(name, "state", disabled ? "disabled" : active ? "active" : done ? "done" : "normal", (f, state) => {
-        f.readonly = state === "disabled";
-        f.textColor = state === "disabled" ? theme.muted : spec.t ? ["RGB"].concat(spec.t) : theme.ink;
-        f.fillColor = state === "active" ? theme.active : state === "done" ? theme.done : own;
-      });
+      const done = /^Copied$/i.test(raw) || isDone(target);
+      setAppearance(name, spec, disabled ? "disabled" : active ? "active" : done ? "done" : "normal");
     } else if (spec.k === "badge") {
       // --c-2f7d52, the website's completion-badge green.
       setValue(name, "Done!", null);
@@ -396,6 +445,11 @@ export function createBridge(options) {
       }
     } finally { writing--; }
   }
+
+  // A field is named after the first layout it was drawn in; other layouts of the same
+  // operation, on the same PDF page, may use it too.
+  function layoutOf(name) { const match = /^p(\d+)\./.exec(name); return match ? Number(match[1]) : -1; }
+  function onCurrentPage(name) { const layout = registry.pages[layoutOf(name)], current = registry.pages[currentPage]; return Boolean(layout && current) && layout.phys === current.phys; }
 
   function decodeIndex(value) {
     const text = String(value);
@@ -474,8 +528,7 @@ export function createBridge(options) {
     // "input" event, and every other field on the page is brought up to date.
     live(name, value) {
       const spec = registry.fields[name];
-      const match = /^p(\d+)\./.exec(name);
-      if (!spec || spec.k !== "text" || writing || busy || !match || Number(match[1]) !== currentPage) return;
+      if (!spec || spec.k !== "text" || writing || busy || !onCurrentPage(name)) return;
       value = String(value).replace(/\r\n?/g, "\n");
       run(() => {
         const target = element(spec.r);
@@ -513,14 +566,13 @@ export function createBridge(options) {
       if (busy || writing) return;
       writing++;
       host.setDelay(true);
-      try { registry.pages.forEach((entry, index) => { if (index !== currentPage) { try { syncField("p" + index + ".status", null); } catch (error) { recordError(error); } } }); }
+      try { Object.keys(registry.fields).forEach(name => { if (registry.fields[name].k === "status" && !onCurrentPage(name)) { try { syncField(name, null); } catch (error) { recordError(error); } } }); }
       finally { host.setDelay(false); writing--; }
     },
     // Page opens wait until scrolling stops; a field used before then brings its page up to date.
     catchUp(name) {
-      const match = /^p(\d+)\./.exec(name);
-      const page = match ? Number(match[1]) : -1;
-      if (page < 0 || page === currentPage) return;
+      const page = layoutOf(name);
+      if (page < 0 || onCurrentPage(name)) return;
       const id = registry.pages[page] && registry.pages[page].op;
       currentPage = page;
       if (id && app.state.id !== id) run(() => openOperation(id), null, "open " + id);

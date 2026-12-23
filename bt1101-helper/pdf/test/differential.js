@@ -214,7 +214,7 @@ async function runDifferential(options) {
   return { differences, jsdomErrors: jsdom.errors, minidomErrors: mini.errors, steps: script.length };
 }
 
-module.exports = { runDifferential, seededRandom };
+module.exports = { runDifferential, seededRandom, bootJsdom, settleJsdom };
 
 if (require.main === module) {
   runDifferential({ operations: process.argv[2] ? process.argv.slice(2) : undefined }).then(result => {

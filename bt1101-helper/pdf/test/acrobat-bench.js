@@ -11,15 +11,17 @@ var BT_trace = typeof BT_trace === "undefined" ? [] : BT_trace;
 // Acrobat discards a timer whose handle is not kept in a variable.
 var BT_bench = { steps: [], out: [], index: 0, ended: 0, timer: null, box: null, tour: ["summarize", "interval", "glm", "confusion", "lpsolve"] };
 function BT_benchPage(id) { for (var i = 0; i < BT_LIB.REGISTRY.pages.length; i++) if (BT_LIB.REGISTRY.pages[i].op === id) return i; return -1; }
-(function () {
+function BT_benchPrepare() {
+  var started = Date.now();
+  BT_start();
   if (!BT1101) return;
+  BT_bench.out.push("opening held up " + BT_bench.held + ", program start " + (Date.now() - started) + " (website " + BT1101.startup.boot + ")");
   var registry = BT_LIB.REGISTRY, bench = BT_bench;
   function find(page, test) { var names = registry.pages[page].fields; for (var i = 0; i < names.length; i++) if (test(registry.fields[names[i]], names[i])) return names[i]; return null; }
   function step(label, action) { bench.steps.push({ label: label, action: action }); }
   // A page coming into view by scrolling, and a click on a sidebar entry.
-  function open(id) { step("open " + id, function () { BT1101.pageOpen(BT_benchPage(id)); }); }
+  function open(id) { step("open " + id, function () { if (BT_pageTimer) app.clearTimeOut(BT_pageTimer); BT1101.pageOpen(BT_benchPage(id)); }); }
   function nav(id) { step("sidebar " + id, function () { BT_nav(BT_benchPage(id)); }); }
-  bench.out.push("load+boot " + (Date.now() - BT_loadStarted) + " (program " + BT1101.startup.program + ", start " + BT1101.startup.boot + ")");
   ["universal", "ggplot", "one-sample", "lpsolve", "multi-regression"].forEach(open);
   ["universal", "ggplot", "lpsolve", "pca", "anova-many", "kmeans", "pca"].forEach(nav);
   open("one-sample");
@@ -38,7 +40,7 @@ function BT_benchPage(id) { for (var i = 0; i < BT_LIB.REGISTRY.pages.length; i+
   if (lpSample) step("use sample (lpsolve)", function () { BT1101.press(lpSample); });
   step("idle", function () {});
   bench.box = input;
-})();
+}
 function BT_benchNext() {
   var bench = BT_bench, now = Date.now();
   if (bench.index > 0) bench.out[bench.out.length - 1] += " g" + (now - bench.ended);
@@ -67,5 +69,9 @@ function BT_benchTour() {
   BT_nav(BT_benchPage(id));
   BT_bench.timer = app.setTimeOut("BT_benchTour()", 8000);
 }
-// Give Acrobat time to finish opening the file before the first step.
-if (BT1101) BT_bench.timer = app.setTimeOut("BT_benchNext()", 4000);
+// Give Acrobat time to finish opening the file before the first step. The first "open"
+// includes Acrobat's one-off cost for the first text a script changes.
+BT_bench.held = Date.now() - BT_loadStarted;
+try { app.clearTimeOut(BT_startTimer); } catch (ignored) {}
+function BT_benchStart() { BT_benchPrepare(); if (BT1101) BT_bench.timer = app.setTimeOut("BT_benchNext()", 300); }
+BT_bench.timer = app.setTimeOut("BT_benchStart()", 2500);

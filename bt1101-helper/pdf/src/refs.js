@@ -89,18 +89,22 @@ export function acceptAlerts(document) {
 // keeps completed cards open (it cannot reflow), so collapsing is ignored on request.
 export function isRendered(element, keepCollapsed) {
   if (!element || !element.isConnected) return false;
-  for (let node = element; node && node.nodeType === 1; node = node.parentNode) {
-    if (node.hasAttribute("hidden") || node.classList.contains("hidden")) return false;
-    if (node.classList.contains("metric-tooltip")) return false;
-    const parent = node.parentNode;
-    if (parent && parent.nodeType === 1) {
-      if (!keepCollapsed && parent.classList.contains("lp-collapsible") && parent.classList.contains("is-collapsed") && !node.classList.contains("panel-head")) return false;
-      if (parent.localName === "details" && !parent.hasAttribute("open") && node.localName !== "summary") return false;
-    }
+  for (let node = element; node && node.nodeType === 1; node = node.parentNode) if (!showsItself(node, keepCollapsed)) return false;
+  return !isEmptyMessage(element);
+}
+// Class test that reads minidom's parsed list directly; a browser's elements use classList.
+function hasClass(node, name) { const classes = node._classes || (node._classTokens ? node._classTokens() : null); return classes ? classes.indexOf(name) >= 0 : node.classList.contains(name); }
+// Whether nothing hides this one element, leaving aside the elements around it.
+export function showsItself(node, keepCollapsed) {
+  if (node.hasAttribute("hidden") || hasClass(node, "hidden") || hasClass(node, "metric-tooltip")) return false;
+  const parent = node.parentNode;
+  if (parent && parent.nodeType === 1) {
+    if (!keepCollapsed && hasClass(parent, "lp-collapsible") && hasClass(parent, "is-collapsed") && !hasClass(node, "panel-head")) return false;
+    if (parent.localName === "details" && !parent.hasAttribute("open") && node.localName !== "summary") return false;
   }
-  if (element.matches(".lp-constraint-error, .test-interpretation") && !element.textContent.trim()) return false;
   return true;
 }
+export function isEmptyMessage(element) { return (hasClass(element, "lp-constraint-error") || hasClass(element, "test-interpretation")) && !element.textContent.trim(); }
 
 const BLOCK_TAGS = { div: 1, p: 1, section: 1, article: 1, header: 1, footer: 1, h1: 1, h2: 1, h3: 1, h4: 1, h5: 1, pre: 1, ul: 1, ol: 1, li: 1, table: 1, tr: 1, thead: 1, tbody: 1, label: 1, details: 1, summary: 1 };
 const GRID_CARDS = ".shape-guide, .hypothesis-card, .mapping-card, .route-card, .empty-state-inner, .prose-card, .lp-parser-status";
@@ -113,9 +117,11 @@ export function visibleText(element, extraSkip) {
   const skipped = extraSkip ? SKIPPED_TEXT + ", " + extraSkip : SKIPPED_TEXT;
   let text = "";
   const pre = [];
+  let around = null;
   const newline = count => {
-    const trailing = /\n*$/.exec(text)[0].length;
-    if (text && trailing < count) text += count - trailing === 2 ? "\n\n" : "\n";
+    if (!text) return;
+    const last = text.length - 1, trailing = text[last] !== "\n" ? 0 : text[last - 1] !== "\n" ? 1 : 2;
+    if (trailing < count) text += count - trailing === 2 ? "\n\n" : "\n";
   };
   const walk = node => {
     if (node.nodeType === 3) {
@@ -128,7 +134,11 @@ export function visibleText(element, extraSkip) {
       return;
     }
     if (node.nodeType !== 1) return;
-    if (node !== element && (node.matches(skipped) || !isRendered(node, true))) return;
+    if (node !== element) {
+      // Everything from the starting element up is the same for every node inside it.
+      if (around === null) { around = element.isConnected; for (let outer = element; around && outer && outer.nodeType === 1; outer = outer.parentNode) around = showsItself(outer, true); }
+      if (!around || !showsItself(node, true) || node.matches(skipped) || isEmptyMessage(node)) return;
+    }
     const tag = node.localName;
     if (tag === "br") { text += "\n"; return; }
     // Children of the website's grid cards sit on their own lines.
