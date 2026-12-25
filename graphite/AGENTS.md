@@ -68,8 +68,9 @@ tools/update_samples.py    Downloads official data and rebuilds all sample files
 update_samples.bat         Double-click wrapper for the above (installs openpyxl if missing)
 tools/upload_pages.py      Uploads the seven index.html pages to B2 (key in B2_API_KEY)
 upload_pages.bat           Double-click wrapper for the above
-tools/csv_to_link.py       csv_to_link(path, page, gzip=True): CSV file -> #gzip= link (or #data= with
-                           gzip=False); the chart is drawn from the link, nothing uploaded
+tools/csv_to_link.py       csv_to_link(path, page, gzip=True, pack=False): CSV file -> #gzip= link (#data= with
+                           gzip=False, #pack= with pack=True); drawn from the link, nothing uploaded
+tools/table_pack.py        pack() / unpack() for #pack= links; its docstring describes the format
 test.xlsx                  Ad-hoc test spreadsheet
 ```
 
@@ -100,6 +101,11 @@ validation, cloud save, sandboxing…) must be applied to **all seven files** by
 5. **Share links**: `?id=<uuid>` loads a cloud-saved graph; `?id=sample` shows a built-in sample.
    **Data links**: `#data=<base64url CSV>` or `#gzip=<base64url gzipped CSV>` (unzipped with the browser's
    `DecompressionStream`). The CSV goes into the paste box and Submit is pressed.
+   `#pack=<base64url>` is Graphite's own format, about 40% shorter than gzip on small tables and more on long
+   time series: `unpack()` in each page (between `PACK:BEGIN` / `PACK:END`, identical in all seven) reads what
+   `tools/table_pack.py` writes. Two checks: 2 bytes over the link before decoding, CRC-32 of the CSV after.
+   **The format is frozen**: changing any number or word (even in `PRIMER`) on either side makes links already
+   shared unreadable; put a better format under a new `#name=`. A new page needs the block too.
    Shared graphs open with **Save** (SVG / HTML) / **Create your own copy** instead of Save / New.
    While a graph is open the browser tab shows its title (`document.title`; the page name when
    untitled); New / Create your own copy put the page name (`pageTitle`) back.

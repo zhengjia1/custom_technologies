@@ -1345,16 +1345,193 @@ United States	336997632	336997632"></textarea>
     };
   })();
 
+  // PACK:BEGIN (the same block in every page; the format is described in tools/table_pack.py)
+  // #pack= data -> the CSV's bytes. Throws if the link is damaged. Links already shared depend on every
+  // number and word in here: never change this block, add a new format under a new #name= instead.
+  function unpack(bytes) {
+    var PRIMER = "\nYear,Month,Quarter,Date,Country,Town,Industry,Category,Status,Region,Name,Score,Mark,Grade,Age group,Hour,Week,Day\nTotal,Number of ,Average ,Median ,Percentage (%),Price ($),Rate (%),Index,Population,Sales,Revenue ($ million),Cost,Count,Students,Income,Temperature,Resale price\nMale,Female,Yes,No,Others,and above,and over,Below ,Under ,per month,per year,years\nJanuary,February,March,April,May,June,July,August,September,October,November,December\nMonday,Tuesday,Wednesday,Thursday,Friday,Saturday,Sunday\nSingapore,Malaysia,Indonesia,China,India,United States,Japan\nAng Mo Kio,Bedok,Bishan,Bukit Batok,Bukit Merah,Bukit Panjang,Bukit Timah,Central,Choa Chu Kang,Clementi,Geylang,Hougang,Jurong East,Jurong West,Kallang,Marine Parade,Pasir Ris,Punggol,Queenstown,Sembawang,Sengkang,Serangoon,Tampines,Toa Payoh,Woodlands,Yishun\n";
+    var LISTS = ["Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", "January February March April May June July August September October November December",
+      "1st 2nd 3rd 4th 5th", "Mon Tue Wed Thu Fri Sat Sun", "Monday Tuesday Wednesday Thursday Friday Saturday Sunday"].map(function (s) { return s.split(" "); });
+    function fail() { throw new Error("The data in that link is damaged."); }
+    function crc32(b) {
+      var c = -1;
+      for (var i = 0; i < b.length; i++) { c ^= b[i]; for (var k = 0; k < 8; k++) c = c & 1 ? c >>> 1 ^ 0xEDB88320 : c >>> 1; }
+      return ~c >>> 0;
+    }
+    // bytes 0-1: check of the rest of the link; 2-5: CRC-32 of the CSV; then the arithmetic-coded table
+    if (bytes.length < 6 || (crc32(bytes.subarray(2)) & 65535) !== (bytes[0] | bytes[1] << 8)) fail();
+    var wanted = (bytes[2] | bytes[3] << 8 | bytes[4] << 16 | bytes[5] << 24) >>> 0;
+
+    // arithmetic decoder: p = chance of a 1, out of 65536
+    var pos = 6, lo = 0, hi = 4294967295, x = 0;
+    function next() { if (pos > bytes.length + 64) fail(); return pos < bytes.length ? bytes[pos++] : (pos++, 0); }
+    for (var i = 0; i < 4; i++) x = (x << 8 | next()) >>> 0;
+    function bit(p) {
+      var r = hi - lo, m = lo + Math.floor(r / 65536) * p + Math.floor(r % 65536 * p / 65536), v = x <= m ? 1 : 0;
+      if (v) hi = m; else lo = m + 1;
+      while ((lo ^ hi) >>> 24 === 0) { lo = lo << 8 >>> 0; hi = (hi << 8 | 255) >>> 0; x = (x << 8 | next()) >>> 0; }
+      return v;
+    }
+
+    // text: predicts each bit from the characters before it (whole-number maths only, so every browser agrees)
+    var SQ = [1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348, 3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094];
+    function squash(d) { if (d > 2047) return 4095; if (d < -2047) return 1; var w = d & 127, i = (d >> 7) + 16; return SQ[i] * (128 - w) + SQ[i + 1] * w + 64 >> 7; }
+    var stretch = [], seen = new Map(), weights = {}, h = [0, 0, 0, 0, 0, 0], word = 0, textLeft = 200000;
+    for (var d = -2047; d <= 2047; d++) while (stretch.length <= squash(d)) stretch.push(d);
+    while (stretch.length < 4096) stretch.push(2047);
+    function byte(known) {
+      if (--textLeft < 0) fail();
+      var c = 1, a = h[0] << 8 | h[1], ctx = ["0", "1," + h[0], "2," + a, "3," + a + "," + h[2], "4," + a + "," + (h[2] << 8 | h[3]), "w," + word, "6," + a + "," + (h[2] << 8 | h[3]) + "," + (h[4] << 8 | h[5])];
+      for (var i = 7; i >= 0; i--) {
+        var s = [], keys = [], deep = 0, dot = 0, k, e, p, n;
+        for (k = 0; k < 7; k++) {
+          keys.push(ctx[k] + "|" + c); e = seen.get(keys[k]);
+          if (e === undefined) s.push(0, 0);
+          else { p = e >> 10; s.push(stretch[p], (p - 2048) * Math.min(e & 63, 12) >> 4); if (k < 5) deep = k; }
+        }
+        s.push(256);
+        var W = weights[deep] || (weights[deep] = s.map(function (_, j) { return j === 14 ? 0 : j & 1 ? 9000 : 15000; }));
+        for (k = 0; k < 15; k++) dot += s[k] * W[k];
+        var q = squash(Math.max(-2047, Math.min(2047, Math.trunc(dot / 65536))));
+        var b = known === undefined ? bit(Math.max(24, Math.min(65512, q * 16 + 8))) : known >> i & 1, err = ((b << 12) - q) * 6;
+        for (k = 0; k < 15; k++) W[k] += Math.trunc(s[k] * err / 1024);
+        for (k = 0; k < 7; k++) {
+          e = seen.get(keys[k]); p = e === undefined ? 32768 : e >> 6; n = e === undefined ? 0 : e & 63;
+          p += Math.trunc(((b ? 65535 : 0) - p) * Math.floor(655360 / (10 * n + 16)) / 65536);
+          seen.set(keys[k], Math.max(16, Math.min(65519, p)) * 64 + Math.min(n + 1, k ? 40 : 60));
+        }
+        c = c * 2 + b;
+      }
+      c &= 255; h.unshift(c); h.pop();
+      word = c >= 65 && c <= 90 || c >= 97 && c <= 122 || c > 127 ? Math.imul(word, 271) + (c | 32) | 0 : 0;
+      return c;
+    }
+    function utf8(a) { return new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(a)); }
+    function str() { for (var a = [], c; (c = byte()) !== 10;) a.push(c); return utf8(a); }
+
+    // yes/no answers and whole numbers, each with its own running odds (starting at a : z)
+    var odds = {};
+    function yes(key, a, z) {
+      var e = odds[key] || (odds[key] = [(a || 1) * 10, (z || 1) * 10]);
+      var v = bit(Math.max(200, Math.min(65336, Math.floor(65536 * e[0] / (e[0] + e[1])))));
+      e[v ? 0 : 1] += 20;
+      if (e[0] + e[1] > 1300) { e[0] = (e[0] >> 1) + 1; e[1] = (e[1] >> 1) + 1; }
+      return v;
+    }
+    function three(key) { for (var i = 2, m = 0; i >= 0; i--) m = m * 2 + yes(key + i + m); return m; }
+    function raw(n) { for (var r = 0; n-- > 0;) r = r * 2 + bit(32768); return r; }
+    function count(key) { var n = 0; while (yes(key + n)) if (++n > 50) fail(); return Math.pow(2, n) + raw(n) - 1; }
+    function len(a) { var n = 0; while (a >= 1) { a = Math.floor(a / 2); n++; } return n; }
+    function signed(key, n, last) { // a number of about n bits
+      var z = key + (n < 3 ? "z" + n : "z"), j = 0;
+      if (yes(z + "u", 1, 2)) { n++; while (yes(key + "U" + Math.min(j++, 3), 1, 3)) if (++n > 50) fail(); }
+      else while (n > 0 && yes(z + "D" + Math.min(j, 4), j ? 1 : 3, j ? 1 : 3)) { n--; j++; }
+      if (!n) return 0;
+      for (var r = 1, i = n - 2; i >= 0; i--) r = r * 2 + (i >= n - 3 ? yes(key + "m" + (n - 2 - i) + (r & 1), 5, 6) : bit(32768));
+      return yes(key + "s" + last) ? -r : r;
+    }
+
+    // a column of numbers: differences from a prediction
+    function show(v, d, f) { // d decimals (or trailing zeros); f: 0 fixed, 1 no trailing zeros, 2 at least ".0"
+      if (d <= 0) return String(v * Math.pow(10, -d)) + (f === 2 ? ".0" : "");
+      var s = String(Math.abs(v)).padStart(d + 1, "0"), q = s.slice(-d);
+      if (f) q = q.replace(/0+$/, "") || (f === 2 ? "0" : "");
+      return (v < 0 ? "-" : "") + s.slice(0, -d) + (q ? "." + q : "");
+    }
+    function predict(m, v, left, i) {
+      var a = null, b = null, l = left && left[i] !== null ? left[i] : null;
+      for (var j = i - 1; j >= 0 && b === null; j--) if (v[j] !== null) { if (a === null) a = v[j]; else b = v[j]; }
+      if (m === 0) return 0;
+      if (m === 1) return a || 0;
+      if (m === 2) return b === null ? a || 0 : 2 * a - b;
+      if (m === 3) return l === null ? a || 0 : l;
+      if (m === 4) return a === null ? l || 0 : l === null || left[i - 1] === null ? a : a + l - left[i - 1];
+      return i < 13 || v[i - 1] === null || v[i - 12] === null || v[i - 13] === null ? a || 0 : a + v[i - 12] - v[i - 13];
+    }
+    function numbers(rows, left) {
+      var d = yes("dz") ? count("dn") : -1, f = yes("f", 1, 2) ? yes("f2", 2, 1) ? 2 : 1 : 0, m = three("m");
+      d = d < 0 ? 0 : d % 2 ? -(d + 1) / 2 : d / 2 + 1;
+      if (d > 8 || d < -14) fail();
+      left = left && left.d === d ? left.v : null;
+      var size = count("e0") * 16, gaps = yes("miss", 1, 5), v = [], last = 0, gap = 0, got = 0, r;
+      if (size > 800) fail();
+      for (var i = 0; i < rows; i++) {
+        if (gaps && (gap = yes("M" + gap))) { v.push(null); continue; }
+        if (!got && (m === 1 || m === 2 || m === 5)) { r = count("fst"); v.push(r && yes("fs", 1, 20) ? -r : r); }
+        else {
+          r = signed("n" + (m ? 1 : 0), size + 8 >> 4, last); v.push(predict(m, v, left, i) + r);
+          size += Math.trunc((len(Math.abs(r)) * 16 - size) / 5); last = Math.sign(r);
+        }
+        got = 1;
+      }
+      return { d: d, v: v, text: v.map(function (a) { return a === null ? "" : show(a, d, f); }) };
+    }
+
+    // a column like "Jan 2024 (1st)": the fixed text once, then how each changing part steps
+    function pattern(rows) {
+      var fixed = str().split("\x01"), F = [], out = [], i, j;
+      if (fixed.length > 40) fail();
+      for (j = 1; j < fixed.length; j++) { var t = three("t"); F.push({ t: t, w: t === 1 ? count("w") : 0, v: 0, top: -1, size: 16, mem: {}, wrapped: 0 }); }
+      var order = F.slice(); if (!yes("rtl")) order.reverse();
+      for (i = 0; i < rows; i++) {
+        var carry = "-";
+        order.forEach(function (f, o) {
+          if (f.w > 9 || f.t > 6) fail();
+          if (!i) f.v = f.t >= 2 ? raw(4) : count("pf");
+          else {
+            var was = f.v, k = carry + (was >= f.top && i > 1 && f.wrapped ? "T" : ""), g = f.mem[k], known = g !== undefined;
+            if (!known) g = carry === "S" ? 0 : 1;
+            if (yes("same" + (known ? 1 : 0) + (f.mem[k + "n"] > 1 ? 1 : 0), 4, 1)) { f.v = was + g; f.mem[k + "n"] = (f.mem[k + "n"] || 0) + 1; }
+            else { var r = signed("p", f.size + 8 >> 4, 0); f.v = was + g + r; f.size += Math.trunc((len(Math.abs(r)) * 16 - f.size) / 3); f.mem[k + "n"] = 0; }
+            f.mem[k] = f.v - was;
+            if (f.v < was) f.wrapped = 1;
+            carry = o && carry === "S" ? "S" : f.v < was ? "W" : f.v === was ? "0" : "S";
+          }
+          if (f.v > f.top) f.top = f.v;
+        });
+        out.push(fixed.map(function (s, j) {
+          if (j === F.length) return s;
+          var f = F[j];
+          return s + (f.t === 0 ? f.v : f.t === 1 ? String(f.v).padStart(f.w, "0") : LISTS[f.t - 2][f.v]);
+        }).join(""));
+      }
+      return out;
+    }
+
+    function cell(c) { return /[",\n\r]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }
+    function table() {
+      var eol = yes("crlf", 1, 4) ? "\r\n" : "\n", end = yes("end", 3, 1), rows = count("R"), n = count("C") + 1, cols = [], left = null, i, j;
+      if (rows > 10000 || n > 101 || rows * n > 200000) fail();
+      for (j = 0; j < n; j++) cols.push([str()]);
+      for (j = 0; j < n; j++) {
+        var c = [];
+        if (yes("kn" + (j ? 1 : 0), j ? 6 : 1, 1)) c = (left = numbers(rows, left)).text;
+        else { left = null; if (yes("kp")) c = pattern(rows); else for (i = 0; i < rows; i++) c.push(str()); }
+        cols[j] = cols[j].concat(c);
+      }
+      return new TextEncoder().encode(cols[0].map(function (_, i) { return cols.map(function (c) { return cell(c[i]); }).join(","); }).join(eol) + (end ? eol : ""));
+    }
+    function plain() { var a = [], n = count("len"); while (n-- > 0) a.push(byte()); return Uint8Array.from(a); }
+
+    new TextEncoder().encode(PRIMER).forEach(function (c) { byte(c); });
+    var csv = yes("whole", 1, 15) ? plain() : table();
+    if (crc32(csv) !== wanted) fail();
+    return csv;
+  }
+  // PACK:END
+
   // #data=<base64url CSV> (made by tools/csv_to_link.py): decode to CSV text, then draw it as pasted data
-  // #gzip=<base64url gzipped CSV>: the same, unzipped first
+  // #gzip=<base64url gzipped CSV>: the same, unzipped first; #pack=: the same, through unpack() above
   // no title or axis titles (see buildGraphHtml); the line chart's search bar says "Search"
   var linkParams = new URLSearchParams(location.hash.slice(1));
-  var linkData = linkParams.get("data") || linkParams.get("gzip");
+  var linkData = linkParams.get("data") || linkParams.get("gzip") || linkParams.get("pack");
   if (linkData) {
     try {
       if ($("searchbar")) $("searchbar").value = "Search";
       var bin = atob(linkData.replace(/-/g, "+").replace(/_/g, "/"));
-      var linkStream = new Blob([Uint8Array.from(bin, function (c) { return c.charCodeAt(0); })]).stream();
+      var linkBytes = Uint8Array.from(bin, function (c) { return c.charCodeAt(0); });
+      if (linkParams.get("pack")) linkBytes = unpack(linkBytes);
+      var linkStream = new Blob([linkBytes]).stream();
       if (linkParams.get("gzip")) linkStream = linkStream.pipeThrough(new DecompressionStream("gzip"));
       new Response(linkStream).text().then(function (text) {
         $("paste").value = text;
