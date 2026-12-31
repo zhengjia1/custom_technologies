@@ -66,11 +66,13 @@ barchart_adjust/samples/   Bar Chart Adjust sample datasets
 samples/*.xlsx             Graphite (line chart) sample datasets
 tools/update_samples.py    Downloads official data and rebuilds all sample files + the pages' sample lists
 update_samples.bat         Double-click wrapper for the above (installs openpyxl if missing)
-tools/upload_pages.py      Uploads the seven index.html pages to B2 (key in B2_API_KEY)
+unpack.js                  Decoders for #pack= / #p2= links, loaded by the pages only for such links
+tools/upload_pages.py      Uploads unpack.js and the seven index.html pages to B2 (key in B2_API_KEY)
 upload_pages.bat           Double-click wrapper for the above
-tools/csv_to_link.py       csv_to_link(path, page, gzip=True, pack=False): CSV file -> #gzip= link (#data= with
-                           gzip=False, #pack= with pack=True); drawn from the link, nothing uploaded
-tools/table_pack.py        pack() / unpack() for #pack= links; its docstring describes the format
+tools/csv_to_link.py       csv_to_link(path, page, gzip=None): CSV file -> shortest link: #p2=, or #pack= / #gzip= if
+                           too big (gzip=True: #gzip=, gzip=False: #data=); drawn from the link, nothing uploaded
+tools/table_pack2.py       pack2() / unpack2() for #p2= links; its docstring describes the format. Uses table_pack.py
+tools/table_pack.py        pack() / unpack() for the older #pack= links
 test.xlsx                  Ad-hoc test spreadsheet
 ```
 
@@ -81,7 +83,7 @@ validation, cloud save, sandboxing…) must be applied to **all seven files** by
 ## How a page works
 
 1. **Input**: file upload (drag & drop / browse) or pasted cells, parsed with SheetJS
-   (`xlsx@0.18.5` from cdnjs). Plus title fields: Graphite = graph title + search-bar title;
+   (`xlsx@0.18.5` from cdnjs, the **mini** build: 68 KB instead of 201, reads .xlsx/.csv identically). Plus title fields: Graphite = graph title + search-bar title;
    Combo = graph, x, y (bars), optional line-axis title (defaults to the line column's name);
    Histogram = graph, x, y; Results = graph, x, y (the line axis is always "Percentile").
 2. **Validation** (`readFile` → `readXlsx` / `readCsv`): only `.xlsx` / `.csv`; contents must match
@@ -102,10 +104,23 @@ validation, cloud save, sandboxing…) must be applied to **all seven files** by
    **Data links**: `#data=<base64url CSV>` or `#gzip=<base64url gzipped CSV>` (unzipped with the browser's
    `DecompressionStream`). The CSV goes into the paste box and Submit is pressed.
    `#pack=<base64url>` is Graphite's own format, about 40% shorter than gzip on small tables and more on long
-   time series: `unpack()` in each page (between `PACK:BEGIN` / `PACK:END`, identical in all seven) reads what
+   time series: `unpack()` in `unpack.js` reads what
    `tools/table_pack.py` writes. Two checks: 2 bytes over the link before decoding, CRC-32 of the CSV after.
    **The format is frozen**: changing any number or word (even in `PRIMER`) on either side makes links already
-   shared unreadable; put a better format under a new `#name=`. A new page needs the block too.
+   shared unreadable; put a better format under a new `#name=`.
+   `#p2=` (pack2) is its successor, about 15-35% shorter again, and frozen in the same way: `unpack2()`
+   (also in `unpack.js`) reads what `tools/table_pack2.py` writes. A 2-character check refuses a damaged
+   link before decoding; a 4-character CRC of the CSV is checked after. Its number model uses floating point, so
+   even the order of additions matters; only + - * / and sqrt are allowed (exp/log/pow/Python's `sum()` can
+   differ between Python and browsers). Limits: 10,000 cells, 30,000 characters of text. After touching either
+   side, pack random tables in Python and read them with `unpack2()`.
+   `unpack.js` is kept out of the pages because most visits don't need it (17 of 42 KB per page). A small
+   `<head>` script starts loading it when the address has `#pack=` / `#p2=` (promise `window.unpacker`): from
+   `cdn.zhengjia.dev/graphite/`, or next to the pages on localhost. If it changes, raise its `?v=` in all pages.
+   `unpack2()` is written for speed (about 10-30 ms per link, was 150-200): the packer trains on `WORDS` and
+   `TABLES` first, but `unpack2()` stores the **result** of that training (`ODDS`, `WEIGHTS`, `LETTERS`, `BLEND`,
+   `STEPS`) and work out the other letter statistics only when a link needs them. So those constants are
+   generated, not hand-written, and must never be edited.
    Shared graphs open with **Save** (SVG / HTML) / **Create your own copy** instead of Save / New.
    While a graph is open the browser tab shows its title (`document.title`; the page name when
    untitled); New / Create your own copy put the page name (`pageTitle`) back.
@@ -300,7 +315,7 @@ The seven pages are uploaded with `upload_pages.bat` (`tools/upload_pages.py`): 
 application key in the `B2_API_KEY` environment variable. Only the user runs it; agents don't.
 Everything else is uploaded by hand:
 
-- Pages → `upload_pages.bat` (above). Results and Multi Results need no extra CDN files and have no samples.
+- Pages and `unpack.js` → `upload_pages.bat` (above). Results and Multi Results need no extra CDN files and have no samples.
 - Sample files → `cdn.zhengjia.dev/graphite/samples/`, `/graphite/combo/samples/`,
   `/graphite/histogram/samples/`, `/graphite/barchart_adjust/samples/`. Upload the files **before** the page whose `v=` tags point at them.
 - Chart files → `cdn.zhengjia.dev/graphite/combo/` (from `combo/static/`; `embedded.js` there is unused).

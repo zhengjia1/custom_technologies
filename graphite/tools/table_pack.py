@@ -13,7 +13,7 @@ Format: 2 bytes  low half of the CRC-32 of everything after them (a damaged link
                  (a file that isn't a clean table is packed as plain text)
 
 FROZEN: links already shared can only be read while every number and word here stays the same, here and
-in the unpack() of all seven index.html pages. For a better format, add a new one under a new #name=.
+in the unpack() of unpack.js. For a better format, add a new one under a new #name=.
 Only whole-number maths is used, so Python and every browser make identical predictions.
 Reading and writing share one code path: a function given no value reads it, given a value it writes it.
 """
